@@ -2493,7 +2493,7 @@
     const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
     const t0 = now();
     let best = null, bestCost = Infinity;
-    const starts = n > 150 ? 2 : 4;
+    const starts = n > 150 ? 3 : 6;
     for (let s = 0; s < starts; s++) {
       const t = rsLocal(D, rsNearest(D, N, rand, s === 0 ? 1 : 3, E));
       const c = rsCost(D, t);
@@ -2586,7 +2586,35 @@
     if (route.returnToStart && route.start && Number.isFinite(route.start.lat)) return route.start;
     return null;
   }
+  // Stops at the same building or spot (units, shops, a parcel locker) are
+  // planned as one place, so they always come one after another, then put
+  // in unit/number order. Fewer places also means a better, faster search.
+  const SAME_PLACE_M = 15;
+  function unitSortKey(s) {
+    const t = String(s.address || '');
+    const u = splitUnit(t).unit; const n = parseInt(String(u || '').replace(/\D+/g, ''), 10);
+    return [Number.isFinite(n) ? n : 0, t.toLowerCase()];
+  }
   async function planStopOrder(start, stops, ret, onProgress, end) {
+    const groupsOf = [];
+    stops.forEach((s, i) => {
+      const g = groupsOf.find((grp) => {
+        const a = stops[grp[0]];
+        return (a.placement || 'auto') === (s.placement || 'auto') && !a.windowStart && !a.windowEnd && !s.windowStart && !s.windowEnd
+          && Number.isFinite(a.lat) && Number.isFinite(s.lat) && kmBetween(a, s) * 1000 <= SAME_PLACE_M;
+      });
+      if (g) g.push(i); else groupsOf.push([i]);
+    });
+    if (groupsOf.length === stops.length || groupsOf.length < 2) return planStopOrderRaw(start, stops, ret, onProgress, end);
+    const reps = groupsOf.map((g) => {
+      const lat = g.reduce((t, i) => t + stops[i].lat, 0) / g.length, lng = g.reduce((t, i) => t + stops[i].lng, 0) / g.length;
+      return Object.assign({}, stops[g[0]], { lat, lng });
+    });
+    const plan = await planStopOrderRaw(start, reps, ret, onProgress, end);
+    const cmp = (a, b) => { const x = unitSortKey(stops[a]), y = unitSortKey(stops[b]); return x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0); };
+    return { order: plan.order.flatMap((gi) => groupsOf[gi].slice().sort(cmp)), source: plan.source, places: groupsOf.length };
+  }
+  async function planStopOrderRaw(start, stops, ret, onProgress, end) {
     const M0 = await costMatrix([start].concat(stops, end ? [end] : []), onProgress);
     let M = M0;
     if (end) {
@@ -2601,7 +2629,7 @@
     stops.forEach((s, i) => groups[PLACEMENT_RANK[s.placement] === 0 ? 'first' : PLACEMENT_RANK[s.placement] === 2 ? 'last' : 'auto'].push(i + 1));
     const used = ['first', 'auto', 'last'].filter((g) => groups[g].length);
     let anchor = 0, seq = [];
-    const totalBudget = stops.length <= 25 ? 500 : stops.length <= 80 ? 1500 : 2500;
+    const totalBudget = stops.length <= 25 ? 800 : stops.length <= 80 ? 2500 : 4000;
     for (const g of used) {
       const budget = Math.max(200, Math.round(totalBudget * groups[g].length / stops.length));
       const part = await solveSubset(M.dur, anchor, groups[g], ret && used.length === 1, budget);
@@ -3150,7 +3178,8 @@
     return chips.length ? `<div class="stop-chips">${chips.join('')}</div>` : '';
   }
   function routeStopRow(route, s, i, editable, etas) {
-    const status = s.status === 'delivered' ? `<span class="pill pill-paid">${s.stopType === 'pickup' ? 'Picked up' : 'Delivered'}</span>`
+    const pod = s.pod || {};
+    const status = s.status === 'delivered' ? `<span class="pill pill-paid">${s.stopType === 'pickup' ? 'Picked up' : 'Delivered'}</span>${pod.leftAt || pod.receivedBy ? `<div class="helptext">${esc([pod.leftAt, pod.receivedBy ? 'received by ' + pod.receivedBy : ''].filter(Boolean).join(' · '))}</div>` : ''}${pod.photoId || pod.signId ? `<div class="pod-links">${pod.photoId ? `<button class="link-btn" data-action="route-photo-view" data-photo="${esc(pod.photoId)}">Delivery photo</button>` : ''}${pod.signId ? `<button class="link-btn" data-action="route-photo-view" data-photo="${esc(pod.signId)}">Signature</button>` : ''}</div>` : ''}`
       : s.status === 'failed' ? `<span class="pill pill-cancelled">Failed</span>${s.reason ? `<div class="helptext">${esc(s.reason)}</div>` : ''}` : '';
     const reorder = editable && routeUi.reorder && s.status === 'pending'
       ? `<div class="route-move"><button class="btn btn-sm" data-action="route-stop-move" data-route="${route.id}" data-stop="${s.id}" data-dir="-1" aria-label="Move up">↑</button><button class="btn btn-sm" data-action="route-stop-move" data-route="${route.id}" data-stop="${s.id}" data-dir="1" aria-label="Move down">↓</button></div>` : '';
@@ -3172,6 +3201,31 @@
       </div>
       ${reorder}
     </li>`;
+  }
+  // Pre-written "on my way" text with the arrival time (opens the phone's
+  // Messages app — free, no SMS service needed).
+  function onMyWayLink(stop, eta) {
+    const num = String(stop.phone || '').replace(/[^\d+]/g, '');
+    const first = String(stop.name || '').trim().split(/\s+/)[0];
+    const me = String((state.session && state.session.name) || '').trim().split(/\s+/)[0];
+    const biz = (state.settings && state.settings.businessName) || '';
+    const body = `Hi${first ? ' ' + first : ''}, it's ${me || 'your driver'}${biz ? ' from ' + biz : ''}. I'm on my way with your delivery${eta ? ` — arriving around ${fmtClock(eta)}` : ''}. Thanks!`;
+    const ios = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document;
+    return `sms:${num}${ios ? '&' : '?'}body=${encodeURIComponent(body)}`;
+  }
+  const POD_PLACES = ['Handed to customer', 'Front door', 'Mailbox / parcel locker', 'Reception / office', 'With neighbour', 'Other safe place'];
+  async function markDelivered(route, stopId, pod) {
+    const stops = route.stops.map((x) => x.id === stopId ? Object.assign({}, x, { status: 'delivered', reason: '', doneAt: new Date().toISOString(), pod: pod || null }) : x);
+    await saveRouteStops(route, { stops });
+  }
+  function setupSignature(canvas) {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d'); ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.strokeStyle = '#1b2a4a';
+    let down = false;
+    const pos = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height]; };
+    canvas.addEventListener('pointerdown', (e) => { down = true; canvas.setPointerCapture(e.pointerId); const [x, y] = pos(e); ctx.beginPath(); ctx.moveTo(x, y); e.preventDefault(); });
+    canvas.addEventListener('pointermove', (e) => { if (!down) return; const [x, y] = pos(e); ctx.lineTo(x, y); ctx.stroke(); canvas.dataset.signed = '1'; e.preventDefault(); });
+    ['pointerup', 'pointercancel'].forEach((t) => canvas.addEventListener(t, () => { down = false; }));
   }
   function routeDetail(route, editable) {
     const c = routeCounts(route);
@@ -3201,7 +3255,7 @@
           ${next.access ? `<p class="route-access-big"><strong>Access:</strong> ${esc(next.access)}</p>` : ''}
           ${next.notes ? `<p class="helptext" style="margin:0 0 8px;">Note: ${esc(next.notes)}</p>` : ''}
           ${next.photoId ? `<button class="btn btn-sm" data-action="route-photo-view" data-photo="${esc(next.photoId)}" style="margin:0 0 6px;">See package photo</button>` : ''}
-          ${next.phone || next.email ? `<p style="margin:0 0 4px;display:flex;gap:14px;flex-wrap:wrap;">${next.phone ? `<a href="tel:${esc(next.phone.replace(/[^\d+]/g, ''))}">Call ${esc(next.phone)}</a><a href="sms:${esc(next.phone.replace(/[^\d+]/g, ''))}">Text</a>` : ''}${next.email ? `<a href="mailto:${esc(next.email)}">Email</a>` : ''}</p>` : ''}
+          ${next.phone || next.email ? `<p style="margin:0 0 4px;display:flex;gap:14px;flex-wrap:wrap;">${next.phone ? `<a href="tel:${esc(next.phone.replace(/[^\d+]/g, ''))}">Call ${esc(next.phone)}</a><a class="btn btn-sm" href="${esc(onMyWayLink(next, etas.etas[next.id]))}">Text: on my way</a><a href="sms:${esc(next.phone.replace(/[^\d+]/g, ''))}">Text</a>` : ''}${next.email ? `<a href="mailto:${esc(next.email)}">Email</a>` : ''}</p>` : ''}
           <div class="route-next-actions">
             ${navLinks(next)}
           </div>
@@ -3518,6 +3572,23 @@
     [l.suburb, l.state, l.postcode].forEach((v) => { if (v && !l.address.toLowerCase().includes(String(v).toLowerCase())) parts.push(v); });
     return parts.filter(Boolean).join(', ');
   }
+  // The driver's usual Start/Finish choices, remembered on this phone.
+  const routePrefsKey = () => 'uma.routePrefs.' + ((state.session && state.session.staffId) || '');
+  function routePrefs() { try { return JSON.parse(localStorage.getItem(routePrefsKey()) || '{}') || {}; } catch (e) { return {}; } }
+  function saveRoutePrefs(p) { try { localStorage.setItem(routePrefsKey(), JSON.stringify(p)); } catch (e) { /* private mode */ } }
+  // "12 Smith St, Parramatta | Priya | 0400…" or tab-separated (from Excel).
+  function parsePastedStops(text) {
+    return String(text || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && /\d/.test(l) && /[a-z]{2}/i.test(l)).map((l) => {
+      const cols = l.split(/\t|\s\|\s|\s{3,}/).map((c) => c.trim()).filter(Boolean);
+      let address = cols.shift() || '', name = '', phone = '', notes = [];
+      cols.forEach((c) => {
+        if (!phone && /^(\+?61|0)[\d\s-]{8,}$/.test(c)) phone = c;
+        else if (!name && /^[a-z][a-z' .-]{1,40}$/i.test(c)) name = c;
+        else notes.push(c);
+      });
+      return [address, name, phone, notes.join(' · ')];
+    });
+  }
   function routeUploadCard() {
     const d = routeUi.draft;
     if (routeUi.busy) {
@@ -3537,21 +3608,28 @@
           <p style="margin:0 0 10px;font-weight:600;">Snap the parcel labels</p>
           <p class="helptext" style="margin:0 0 10px;">AI reads the address from each label photo. Pick many photos at once.</p>
           ${photoInputs()}
+          <div class="route-or"><span>or</span></div>
+          <form data-onsubmit="route-paste" class="route-paste">
+            <label class="field-label" for="routePasteList" style="font-weight:600;font-size:1rem;">Type or paste addresses</label>
+            <p class="helptext" style="margin:2px 0 8px;">One stop per line. Pasting from Excel or WhatsApp is fine — extra columns (name, phone) are picked up.</p>
+            <textarea id="routePasteList" name="list" rows="5" placeholder="12 Smith St, Parramatta NSW 2150&#10;3/45 George St, Penrith 2750 | Priya | 0400 111 222"></textarea>
+            <button class="btn btn-primary" type="submit" style="margin-top:8px;">Use these addresses</button>
+          </form>
         </div>`;
     }
     const stops = draftStops(d);
-    const df = d.form || {};
+    const df = Object.assign({}, routePrefs(), d.form || {});
     const options = (key) => `<option value="-1">— not in file —</option>` + d.headers.map((h, i) => `<option value="${i}" ${d.map[key] === i ? 'selected' : ''}>${esc(h)}</option>`).join('');
     return `
       <div class="card">
         <h2 style="margin:0 0 4px;">${esc(d.fileName)}</h2>
         <p class="helptext" style="margin:0 0 16px;">${d.rows.length} rows · <strong>${stops.length} stops</strong>${stops.length < d.rows.length ? ' (parcels to the same address are grouped)' : ''}</p>
         <form data-onsubmit="route-plan">
-          <p class="eyebrow" style="margin:0 0 8px;">Match the columns</p>
+          ${d.fixedMap ? '' : `<p class="eyebrow" style="margin:0 0 8px;">Match the columns</p>
           <div class="route-mapping">
             ${ROUTE_FIELDS.map(([key, label]) => `<div class="field"><label class="field-label">${label}${key === 'address' ? ' *' : ''}</label><select data-onchange="route-map" data-field="${key}">${options(key)}</select></div>`).join('')}
-          </div>
-          ${stops.length ? `<div class="table-wrap" style="margin:6px 0 16px;"><table class="data"><thead><tr><th>Address we'll look up</th><th>Recipient</th><th class="tnum">Parcels</th></tr></thead><tbody>${stops.slice(0, 4).map((s) => `<tr><td>${esc(s.address)}</td><td>${esc(s.name)}</td><td class="tnum">${s.parcels}</td></tr>`).join('')}</tbody></table></div>` : '<p class="helptext" style="color:var(--danger);">No addresses found — choose the column that holds the street address.</p>'}
+          </div>`}
+          ${stops.length ? `<div class="table-wrap" style="margin:6px 0 16px;"><table class="data"><thead><tr><th>Address we'll look up</th><th>Recipient</th><th class="tnum">Parcels</th></tr></thead><tbody>${stops.slice(0, d.fixedMap ? 6 : 4).map((s) => `<tr><td>${esc(s.address)}</td><td>${esc(s.name)}</td><td class="tnum">${s.parcels}</td></tr>`).join('')}</tbody></table>${stops.length > (d.fixedMap ? 6 : 4) ? `<p class="helptext" style="margin:6px 0 0;">…and ${stops.length - (d.fixedMap ? 6 : 4)} more</p>` : ''}</div>` : '<p class="helptext" style="color:var(--danger);">No addresses found — choose the column that holds the street address.</p>'}
           <p class="eyebrow" style="margin:0 0 8px;">Start and finish</p>
           <div class="field-row" style="margin-bottom:12px;">
             <div class="field"><label class="field-label">Start from</label><select name="startMode" data-onchange="route-start-mode"><option value="here">My current location</option><option value="address" ${df.startMode === 'address' ? 'selected' : ''}>An address (e.g. depot)</option></select></div>
@@ -3561,7 +3639,7 @@
           <div class="field" id="routeStartAddress" style="margin-bottom:12px;display:${df.startMode === 'address' ? 'block' : 'none'};"><label class="field-label">Start address</label><input type="text" name="startAddress" value="${esc(df.startAddress != null ? df.startAddress : (state.settings.routeDepotAddress || ''))}" placeholder="Depot address"></div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
             <button class="btn btn-primary" type="submit" ${stops.length ? '' : 'disabled'}>Plan my route</button>
-            <button class="btn" type="button" data-action="route-draft-clear">Choose a different file</button>
+            <button class="btn" type="button" data-action="route-draft-clear">${d.fixedMap ? 'Start again' : 'Choose a different file'}</button>
           </div>
         </form>
       </div>`;
@@ -3809,7 +3887,8 @@
       case 'mark_stop': {
         const st = stopAt(a.stop); if (!st) throw new Error(`There's no stop ${a.stop} on this route.`);
         if (st.status !== 'pending') throw new Error(`Stop ${a.stop} is already marked ${st.status}.`);
-        const b = document.querySelector(`#content [data-action="${a.result === 'failed' ? 'route-stop-fail' : 'route-stop-done'}"][data-stop="${st.id}"]`);
+        if (a.result !== 'failed') { await markDelivered(route, st.id, null); renderView(); return; }
+        const b = document.querySelector(`#content [data-action="route-stop-fail"][data-stop="${st.id}"]`);
         if (!b) throw new Error(`Couldn't find stop ${a.stop} on screen.`);
         b.click();
         if (a.result === 'failed' && a.reason) { const note = await waitFor('#modal-root form input[name="note"]'); if (note) note.value = a.reason; }
@@ -4139,6 +4218,7 @@
     const finishAtAddress = fd.get('finish') === 'address';
     const endAddress = String(fd.get('endAddress') || '').trim();
     if (finishAtAddress && !endAddress) { toast('Enter the finish address.', 'err'); return; }
+    saveRoutePrefs({ startMode, finish: String(fd.get('finish') || 'last'), startAddress, endAddress });
     const driverId = currentDriverId();
     const driver = state.drivers.find((x) => x.id === driverId);
     try {
@@ -4331,10 +4411,40 @@
     'route-draft-clear': () => { routeUi.draft = null; renderView(); },
     'route-stop-done': async (el) => {
       const route = state.routes.find((r) => r.id === el.dataset.route); if (!route) return;
-      const stops = route.stops.map((s) => s.id === el.dataset.stop ? Object.assign({}, s, { status: 'delivered', reason: '', doneAt: new Date().toISOString() }) : s);
-      el.disabled = true;
-      try { await saveRouteStops(route, { stops }); renderView(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
-      catch (e) { el.disabled = false; toast(e.message, 'err'); }
+      const stop = route.stops.find((x) => x.id === el.dataset.stop); if (!stop) return;
+      if (stop.stopType === 'pickup') {
+        el.disabled = true;
+        try { await markDelivered(route, stop.id, null); renderView(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+        catch (e) { el.disabled = false; toast(e.message, 'err'); }
+        return;
+      }
+      // Proof of delivery: one tap on where it was left finishes the stop;
+      // name, photo and signature are optional.
+      openModal(`
+        <div class="modal-head"><h3>Delivered — stop ${route.stops.indexOf(stop) + 1}</h3><button class="modal-close" data-action="modal-close" aria-label="Close">×</button></div>
+        <p class="helptext" style="margin:0 0 10px;">${esc(stop.address)}${stop.name ? ' · ' + esc(stop.name) : ''}</p>
+        <form data-onsubmit="route-done-save" data-route="${route.id}" data-stop="${stop.id}" class="pod-form">
+          <input type="hidden" name="leftAt" value="">
+          <p class="eyebrow" style="margin:0 0 8px;">Where did you leave it? Tap to finish</p>
+          <div class="pod-chips">${POD_PLACES.map((p) => `<button type="button" class="btn pod-chip" data-action="pod-place" data-place="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+          <details class="pod-more"${stop.photoRequired ? ' open' : ''}>
+            <summary>Add name, photo or signature (optional)</summary>
+            <div class="field" style="margin-top:10px;"><label class="field-label">Received by</label><input type="text" name="receivedBy" placeholder="e.g. Priya" autocomplete="off"></div>
+            <div class="field"><label class="field-label">Photo of the parcel</label><input type="file" name="podPhoto" accept="image/*" capture="environment"></div>
+            <div class="field"><label class="field-label">Signature</label><canvas class="pod-sign" id="podSign" width="600" height="220" aria-label="Sign here"></canvas>
+              <button type="button" class="link-btn" data-action="pod-sign-clear">Clear signature</button></div>
+            <button class="btn btn-primary" type="submit" style="width:100%;">Delivered</button>
+          </details>
+        </form>`);
+      setupSignature(document.getElementById('podSign'));
+    },
+    'pod-place': (el) => {
+      const f = el.closest('form'); if (!f) return;
+      f.elements.leftAt.value = el.dataset.place; f.requestSubmit();
+    },
+    'pod-sign-clear': () => {
+      const c = document.getElementById('podSign'); if (!c) return;
+      c.getContext('2d').clearRect(0, 0, c.width, c.height); delete c.dataset.signed;
     },
     'route-stop-fail': (el) => {
       const route = state.routes.find((r) => r.id === el.dataset.route); if (!route) return;
@@ -4350,7 +4460,7 @@
     },
     'route-stop-undo': async (el) => {
       const route = state.routes.find((r) => r.id === el.dataset.route); if (!route) return;
-      const stops = route.stops.map((s) => s.id === el.dataset.stop ? Object.assign({}, s, { status: 'pending', reason: '', doneAt: null }) : s);
+      const stops = route.stops.map((s) => s.id === el.dataset.stop ? Object.assign({}, s, { status: 'pending', reason: '', doneAt: null, pod: null }) : s);
       try { await saveRouteStops(route, { stops }); renderView(); } catch (e) { toast(e.message, 'err'); }
     },
     'route-photo-start': (el) => { routeUi.photo = { target: el.dataset.route, items: [] }; renderView(); window.scrollTo(0, 0); },
@@ -4369,7 +4479,7 @@
         const headers = ['Address', 'Suburb', 'State', 'Postcode', 'Recipient', 'Phone', 'Tracking', 'Notes'];
         routeUi.draft = { fileName: `${ph.items.length} label photo${ph.items.length > 1 ? 's' : ''}`, headers,
           rows: labels.map((l) => [l.address, l.suburb, l.state, l.postcode, l.name, l.phone, l.tracking, labelNotes(l)]),
-          map: { address: 0, suburb: 1, state: 2, postcode: 3, name: 4, phone: 5, ref: 6, notes: 7, parcels: -1, email: -1, earliest: -1, latest: -1, timeAtStop: -1, stopType: -1 } };
+          map: { address: 0, suburb: 1, state: 2, postcode: 3, name: 4, phone: 5, ref: 6, notes: 7, parcels: -1, email: -1, earliest: -1, latest: -1, timeAtStop: -1, stopType: -1 }, fixedMap: true };
         routeUi.photo = null; renderView(); window.scrollTo(0, 0);
         return;
       }
@@ -5103,6 +5213,34 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       await aiFixAsk(text);
     },
     'route-plan': async (form) => { await planRoute(form); },
+    'route-done-save': async (form) => {
+      const route = state.routes.find((r) => r.id === form.dataset.route); if (!route) return;
+      const stop = route.stops.find((x) => x.id === form.dataset.stop); if (!stop) return;
+      const fd = new FormData(form);
+      const pod = { leftAt: String(fd.get('leftAt') || '').trim(), receivedBy: String(fd.get('receivedBy') || '').trim(), photoId: '', signId: '' };
+      form.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      try {
+        const file = form.elements.podPhoto && form.elements.podPhoto.files[0];
+        if (file) {
+          const image = await readAndCompressImage(file, 900);
+          pod.photoId = (await state.db.collection('routePhotos').add({ driverId: route.driverId, routeId: route.id, stopId: stop.id, kind: 'pod', image, createdAt: new Date().toISOString() })).id;
+        }
+        const sign = document.getElementById('podSign');
+        if (sign && sign.dataset.signed) {
+          pod.signId = (await state.db.collection('routePhotos').add({ driverId: route.driverId, routeId: route.id, stopId: stop.id, kind: 'signature', image: sign.toDataURL('image/png'), createdAt: new Date().toISOString() })).id;
+        }
+        Object.keys(pod).forEach((k) => { if (!pod[k]) delete pod[k]; });
+        await markDelivered(route, stop.id, Object.keys(pod).length ? pod : null);
+        closeModal(); renderView(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (e) { form.querySelectorAll('button').forEach((b) => { b.disabled = false; }); toast(e.message, 'err'); }
+    },
+    'route-paste': (form) => {
+      const rows = parsePastedStops(new FormData(form).get('list'));
+      if (!rows.length) { toast('Type at least one address (with a house number), one per line.', 'err'); return; }
+      routeUi.draft = { fileName: `${rows.length} typed address${rows.length > 1 ? 'es' : ''}`, headers: ['Address', 'Recipient', 'Phone', 'Notes'], rows,
+        map: Object.assign(Object.fromEntries(ROUTE_FIELDS.map(([k]) => [k, -1])), { address: 0, name: 1, phone: 2, notes: 3 }), fixedMap: true };
+      renderView(); window.scrollTo(0, 0);
+    },
     'route-stop-save': async (form) => {
       const route = state.routes.find((r) => r.id === form.dataset.route); if (!route) return;
       const old = route.stops.find((x) => x.id === form.dataset.stop); if (!old) return;

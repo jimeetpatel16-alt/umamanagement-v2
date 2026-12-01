@@ -834,3 +834,10 @@ table.data tfoot td { background: var(--surface-2); border-top: 1px solid var(--
 .route-pin-end { background: var(--gold); color: var(--navy); }
 .route-legend { background: rgba(255,255,255,.95); padding: 6px 10px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.15); font-size: 13px; line-height: 1.45; color: var(--navy); }
 .route-legend strong { color: var(--gold-ink, #8a6a2f); }
+/* Proof of delivery sheet */
+.pod-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.pod-chip { min-height: 56px; font-weight: 600; white-space: normal; line-height: 1.2; }
+.pod-more summary { cursor: pointer; font-weight: 600; color: var(--navy); padding: 6px 0; }
+.pod-sign { width: 100%; height: 150px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: #fff; touch-action: none; display: block; }
+.pod-links { display: flex; gap: 12px; margin-top: 2px; }
+.route-paste textarea { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); resize: vertical; }
