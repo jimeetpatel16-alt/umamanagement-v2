@@ -841,3 +841,126 @@ table.data tfoot td { background: var(--surface-2); border-top: 1px solid var(--
 .pod-sign { width: 100%; height: 150px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: #fff; touch-action: none; display: block; }
 .pod-links { display: flex; gap: 12px; margin-top: 2px; }
 .route-paste textarea { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); resize: vertical; }
+
+/* ============================================================
+   Theme: Fresh logistics — deep teal + courier orange
+   Loaded last, so it re-colours everything above. To go back to
+   the navy & gold look, delete this block (and the font link).
+   ============================================================ */
+:root {
+  --bg: #f2f6f7;
+  --surface: #ffffff;
+  --surface-2: #f6fafb;
+  --surface-3: #e6eef0;
+  --border: #d9e3e6;
+  --border-strong: #bfcfd4;
+
+  --ink: #0a2530;
+  --ink-muted: #47616c;
+  --ink-faint: #667d87;
+
+  /* "navy" = deep teal (menus, headers); "gold" = orange (highlights) */
+  --navy: #0b4f5c;
+  --navy-2: #0d6170;
+  --navy-3: #127688;
+  --gold: #f97316;
+  --gold-light: #fdba74;
+  --gold-soft: #fff1e6;
+  --gold-ink: #9a3412;
+
+  /* Main buttons: orange dark enough for white text */
+  --accent: #c2410c;
+  --accent-hover: #9a3412;
+  --accent-ink: #ffffff;
+  --accent-soft: #ffedd5;
+
+  --info: #0e7490;
+  --info-soft: #e0f2f6;
+
+  --shadow: 0 1px 2px rgba(10, 37, 48, .05), 0 8px 22px -10px rgba(10, 37, 48, .16);
+  --shadow-lift: 0 18px 48px -16px rgba(10, 37, 48, .35);
+  --radius-sm: 10px;
+  --radius: 14px;
+  --radius-lg: 18px;
+
+  --font-display: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+  --font-ui: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", monospace;
+}
+
+/* Bold, modern headings */
+h1 { font-family: var(--font-display); font-weight: 800; font-size: 1.8rem; letter-spacing: -.025em; font-variation-settings: normal; }
+h2, h3, h4 { font-weight: 800; letter-spacing: -.015em; }
+.eyebrow { color: var(--accent); font-weight: 800; }
+.view-header { border-bottom: 0; position: relative; }
+.view-header::after { content: ""; position: absolute; left: 0; bottom: 0; width: 56px; height: 4px; border-radius: 4px; background: var(--gold); }
+
+/* Menu: deep teal with orange highlight */
+#sidebar, #mobilenav { background: linear-gradient(185deg, #0b4f5c 0%, #093f4a 70%, #07343d 100%); border-right: 0; color: #e8f4f6; }
+#sidebar .brand, #mobilenav .brand { border-bottom: 1px solid rgba(255, 255, 255, .12); }
+.brand-mark { background: var(--gold); color: #fff; font-family: var(--font-display); font-weight: 800; box-shadow: 0 4px 12px -4px rgba(249, 115, 22, .6); }
+#sidebar .brand-text, #mobilenav .brand-text { color: #fff; font-family: var(--font-display); font-weight: 800; }
+#sidebar .brand-text small, #mobilenav .brand-text small { color: #9fd3dc; }
+#sidebar .nav-link, #mobilenav .nav-link { color: #cfe6ea; font-weight: 600; border-radius: 10px; }
+#sidebar .nav-link .ic, #mobilenav .nav-link .ic { color: #7fbfca; }
+#sidebar .nav-link:hover, #mobilenav .nav-link:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+#sidebar .nav-link.active, #mobilenav .nav-link.active { background: rgba(249, 115, 22, .18); color: #fff; border-left-color: var(--gold); }
+#sidebar .nav-link.active .ic, #mobilenav .nav-link.active .ic { color: var(--gold-light); }
+#sidebar #staffbox .who .role, #mobilenav #staffbox .who .role { color: #9fd3dc; }
+#sidebar #staffbox button, #mobilenav #staffbox button { color: #b8dbe1; }
+.nav-link.nav-ai { border-color: rgba(253, 186, 116, .55); }
+.avatar { background: var(--gold); color: #fff; }
+
+/* Phone header: teal bar */
+#topbar { background: var(--navy); border-bottom: 3px solid var(--gold); backdrop-filter: none; }
+#topbar .topbar-title { color: #fff; font-weight: 800; }
+#topbar #hamburgerBtn { background: rgba(255, 255, 255, .1); border-color: rgba(255, 255, 255, .25); color: #fff; }
+
+/* Buttons: orange for the main action */
+.btn { border-radius: var(--radius-sm); font-weight: 700; }
+.btn-primary, .btn-primary:visited { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 6px 16px -8px rgba(194, 65, 12, .75); }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+.btn:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .nav-link:focus-visible, .seg button:focus-visible { outline-color: var(--gold); }
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--navy-3); box-shadow: 0 0 0 3px rgba(18, 118, 136, .18); }
+.seg button[aria-pressed="true"] { background: var(--navy); }
+
+/* Cards and numbers */
+.card, .stat-tile, .table-wrap { border-color: var(--border); }
+.stat-tile { border-top: 4px solid var(--navy-3); }
+.kpi-value, .route-summary-figures strong { font-family: var(--font-display); font-weight: 800; letter-spacing: -.03em; color: var(--navy); }
+table.data th { background: #eef5f6; color: var(--navy); }
+table.data td { border-top-color: #e5edef; }
+table.data tbody tr:hover { background: #f4f9fa; }
+.dash-bars .bar, .bars .bar { background: linear-gradient(180deg, #2aa3b6, var(--navy-3)); }
+.dash-bars .bar.is-today { background: var(--gold); }
+.attention { border-color: #fdba74; background: #fff7ed; }
+.pill-van { background: #e0f2f6; color: var(--navy); }
+.toast { background: var(--navy); }
+
+/* Modal */
+.modal-backdrop { background: rgba(7, 40, 48, .55); }
+.modal-head h3 { font-family: var(--font-display); font-weight: 800; }
+
+/* Sign-in screen */
+#gate { background: radial-gradient(900px 520px at 85% -10%, rgba(249, 115, 22, .22), transparent 60%), linear-gradient(160deg, #0b4f5c 0%, #093f4a 55%, #07343d 100%); }
+#gate .gate-card { border-color: rgba(249, 115, 22, .35); }
+#gate .brand-text, #gate h2 { font-family: var(--font-display); font-weight: 800; }
+#gate .brand-text small { color: var(--accent); }
+.pin-dot.filled { background: var(--accent); border-color: var(--accent); }
+@media (max-width: 560px) {
+  #gate { background: linear-gradient(160deg, #0b4f5c 0%, #093f4a 55%, #07343d 100%); }
+  #gate .gate-card { border-color: rgba(249, 115, 22, .35); }
+}
+
+/* Route planner */
+.route-next { border-left: 5px solid var(--gold); }
+.route-progress span { background: linear-gradient(90deg, var(--gold), #fb923c); }
+.route-pin { color: var(--navy); border-color: var(--navy); }
+.route-pin.is-next { background: var(--gold); border-color: #c2410c; }
+.route-pin-start { background: var(--navy); color: #fff; }
+.route-pin-end { background: var(--gold); color: #fff; }
+.route-drop:hover, .route-drop:focus-within { border-color: var(--gold); background: var(--gold-soft); }
+.route-legend strong { color: var(--accent); }
+.ai-fab { background: var(--navy); border-color: var(--gold); }
+.ai-fab:hover, .ai-fab:focus-visible { background: var(--navy-2); }
+.photo-ok { color: #15803d; }
