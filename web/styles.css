@@ -964,3 +964,4 @@ table.data tbody tr:hover { background: #f4f9fa; }
 .ai-fab { background: var(--navy); border-color: var(--gold); }
 .ai-fab:hover, .ai-fab:focus-visible { background: var(--navy-2); }
 .photo-ok { color: #15803d; }
+.route-add-file { cursor: pointer; }

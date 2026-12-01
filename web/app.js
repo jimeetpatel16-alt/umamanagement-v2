@@ -2250,10 +2250,106 @@
     }
     return String(v);
   }
+  // ---- PDF run sheets (read on the phone with Mozilla's pdf.js) ----
+  async function pdfLib() {
+    await loadScriptOnce('vendor/pdfjs/pdf.min.js');
+    const lib = window.pdfjsLib;
+    if (!lib) throw new Error('The PDF reader could not load. Check your connection and try again.');
+    lib.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.js', location.href).href;
+    return lib;
+  }
+  const PDF_MAX_PAGES = 30;
+  // Text lines of each page, each line split into cells where there's a gap.
+  async function pdfLines(doc) {
+    const out = [];
+    for (let pn = 1; pn <= Math.min(doc.numPages, PDF_MAX_PAGES); pn++) {
+      const page = await doc.getPage(pn);
+      const tc = await page.getTextContent();
+      const items = tc.items.filter((it) => it.str && it.str.trim()).map((it) => ({ x: it.transform[4], y: it.transform[5], w: it.width || 0, h: Math.abs(it.transform[3]) || 10, s: it.str }));
+      items.sort((a, b) => b.y - a.y || a.x - b.x);
+      const lines = [];
+      items.forEach((it) => {
+        const ln = lines.find((l) => Math.abs(l.y - it.y) <= Math.max(2, it.h * 0.35));
+        if (ln) ln.items.push(it); else lines.push({ y: it.y, items: [it] });
+      });
+      lines.sort((a, b) => b.y - a.y).forEach((l) => {
+        l.items.sort((a, b) => a.x - b.x);
+        const cells = [];
+        l.items.forEach((it) => {
+          const last = cells[cells.length - 1];
+          if (last && it.x - last.end < Math.max(6, it.h * 0.9)) { last.s += (it.x - last.end > it.h * 0.15 ? ' ' : '') + it.s; last.end = it.x + it.w; }
+          else cells.push({ x: it.x, end: it.x + it.w, s: it.s });
+        });
+        out.push({ page: pn, cells: cells.map((c) => ({ x: c.x, end: c.end, s: c.s.replace(/\s+/g, ' ').trim() })).filter((c) => c.s) });
+      });
+    }
+    return out;
+  }
+  // A table with an "Address" heading becomes rows like a spreadsheet;
+  // otherwise addresses are picked out line by line.
+  function pdfToRows(lines) {
+    const isHeader = (l) => l.cells.length >= 2 && l.cells.some((c) => ROUTE_FIELDS[0][2].test(c.s.toLowerCase().replace(/[^a-z ]/g, '').trim()));
+    const hIdx = lines.findIndex(isHeader);
+    if (hIdx < 0) return null;
+    const header = lines[hIdx].cells;
+    // Headings may be centred while entries are left-aligned: put each entry in
+    // the column whose heading is nearest to it (by its left edge or its centre).
+    const cols = header.map((c) => ({ x: c.x, mid: (c.x + c.end) / 2 }));
+    const colOf = (cell) => {
+      const mid = (cell.x + (cell.end || cell.x)) / 2;
+      let k = 0, best = Infinity;
+      cols.forEach((c, i) => { const d = Math.min(Math.abs(mid - c.mid), Math.abs(cell.x - c.x)); if (d < best) { best = d; k = i; } });
+      return k;
+    };
+    const rows = [header.map((c) => c.s)];
+    lines.slice(hIdx + 1).forEach((l) => {
+      if (isHeader(l)) return; // repeated header on the next page
+      const row = new Array(cols.length).fill('');
+      l.cells.forEach((c) => { const k = colOf(c); row[k] = row[k] ? row[k] + ' ' + c.s : c.s; });
+      if (!row.some(Boolean)) return;
+      const prev = rows[rows.length - 1];
+      // A line with nothing in the first column continues the row above (wrapped address).
+      if (rows.length > 1 && !row[0] && prev) row.forEach((v, k) => { if (v) prev[k] = prev[k] ? prev[k] + ' ' + v : v; });
+      else rows.push(row);
+    });
+    return rows.length > 1 ? rows : null;
+  }
+  async function readPdfRunSheet(file) {
+    const lib = await pdfLib();
+    const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
+    const lines = await pdfLines(doc);
+    const textChars = lines.reduce((t, l) => t + l.cells.reduce((u, c) => u + c.s.length, 0), 0);
+    if (textChars < 30) {
+      // Scanned or photo PDF: turn each page into a picture for the label reader.
+      const pages = [];
+      for (let pn = 1; pn <= Math.min(doc.numPages, PDF_MAX_PAGES); pn++) {
+        const page = await doc.getPage(pn);
+        const vp = page.getViewport({ scale: Math.min(2.5, 1600 / page.getViewport({ scale: 1 }).width) });
+        const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+        await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+        pages.push(await new Promise((res) => c.toBlob((b) => res(new File([b], `page-${pn}.jpg`, { type: 'image/jpeg' })), 'image/jpeg', 0.85)));
+      }
+      return { scannedPages: pages };
+    }
+    const rows = pdfToRows(lines);
+    if (rows) return { rows };
+    const labels = parseOcrText(lines.map((l) => l.cells.map((c) => c.s).join('  ')).join('\n'));
+    if (!labels.length) throw new Error('No addresses found in this PDF. If it is a scan, try photos of the pages instead.');
+    return { labels };
+  }
   async function readRunSheet(file) {
     const name = file.name || 'run sheet';
     let rows;
-    if (/\.csv$|\.txt$/i.test(name)) {
+    if (/\.pdf$/i.test(name) || file.type === 'application/pdf') {
+      const r = await readPdfRunSheet(file);
+      if (r.scannedPages) return { scannedPages: r.scannedPages, fileName: name };
+      if (r.labels) {
+        return { fileName: name, headers: ['Address', 'Suburb', 'State', 'Postcode', 'Recipient', 'Phone', 'Tracking', 'Notes'],
+          rows: r.labels.map((l) => [l.address, l.suburb, l.state, l.postcode, l.name, l.phone, l.tracking, labelNotes(l)]),
+          map: Object.assign(Object.fromEntries(ROUTE_FIELDS.map(([k]) => [k, -1])), { address: 0, suburb: 1, state: 2, postcode: 3, name: 4, phone: 5, ref: 6, notes: 7 }), fixedMap: true };
+      }
+      rows = r.rows;
+    } else if (/\.csv$|\.txt$/i.test(name)) {
       rows = parseCsv(await file.text());
     } else if (/\.xlsx$/i.test(name)) {
       if (!window.ExcelJS) throw new Error('The Excel reader is still loading. Wait a moment and try again.');
@@ -2269,7 +2365,7 @@
     } else if (/\.xls$/i.test(name)) {
       throw new Error('This is an old .xls file. Open it in Excel and "Save As" .xlsx (or CSV), then upload that.');
     } else {
-      throw new Error('Upload an Excel (.xlsx) or CSV file.');
+      throw new Error('Upload an Excel (.xlsx), CSV or PDF file.');
     }
     rows = rows.map((r) => r.map((c) => String(c || '').trim())).filter((r) => r.some(Boolean));
     if (rows.length < 2) throw new Error('No delivery rows found in this file.');
@@ -3282,6 +3378,7 @@
         ${editable ? `<div class="route-tools">
           <button class="btn btn-sm btn-primary" data-action="route-stop-add" data-route="${route.id}">+ Add stop</button>
           <button class="btn btn-sm" data-action="route-photo-start" data-route="${route.id}">Add from photos</button>
+          <label class="btn btn-sm route-add-file">Add from PDF or Excel<input type="file" accept=".xlsx,.csv,.pdf,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-onchange="route-add-file" data-route="${route.id}" hidden></label>
           <button class="btn btn-sm" data-action="route-ai-fix" data-route="${route.id}" data-kind="new">Fix a location with AI</button>
           <button class="btn btn-sm" data-action="route-reorder-toggle" aria-pressed="${routeUi.reorder ? 'true' : 'false'}">${routeUi.reorder ? 'Done ordering' : 'Manually order'}</button>
           <button class="btn btn-sm" data-action="route-reverse" data-route="${route.id}">Reverse route</button>
@@ -3598,11 +3695,11 @@
       return `
         <div class="card route-upload">
           <h2 style="margin:0 0 6px;">Plan today's route</h2>
-          <p class="helptext" style="margin:0 0 16px;">Upload your run sheet (Excel .xlsx or CSV). We'll find every address, group parcels going to the same place, and put the stops in a short driving order. New addresses take about a second each the first time; saved ones are instant.</p>
+          <p class="helptext" style="margin:0 0 16px;">Upload your run sheet (Excel .xlsx, CSV or PDF). We'll find every address, group parcels going to the same place, and put the stops in a short driving order. New addresses take about a second each the first time; saved ones are instant.</p>
           <label class="route-drop">
-            <input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-onchange="route-file">
-            <span class="route-drop-title">Choose run sheet</span>
-            <span class="helptext">.xlsx or .csv · up to 300 stops</span>
+            <input type="file" accept=".xlsx,.csv,.pdf,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-onchange="route-file">
+            <span class="route-drop-title">Choose run sheet (Excel or PDF)</span>
+            <span class="helptext">Excel, CSV or PDF · up to 300 stops</span>
           </label>
           <div class="route-or"><span>or</span></div>
           <p style="margin:0 0 10px;font-weight:600;">Snap the parcel labels</p>
@@ -5107,10 +5204,57 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       l[el.dataset.field] = el.value.trim();
       if (['address', 'suburb', 'postcode', 'state'].includes(el.dataset.field)) { l.verified = undefined; delete l.secondLook; verifyLabel(l).then(() => photoRender()); }
     },
+    // Add the stops from a PDF / Excel / CSV run sheet to today's route.
+    'route-add-file': async (el) => {
+      const route = state.routes.find((r) => r.id === el.dataset.route); const file = el.files && el.files[0];
+      if (!route || !file) return;
+      const label = el.closest('label'); const setLabel = (t) => { if (label && label.firstChild) label.firstChild.textContent = t; };
+      setLabel('Reading the file…');
+      try {
+        const r = await readRunSheet(file);
+        if (r.scannedPages) {
+          routeUi.photo = { target: route.id, items: [] };
+          for (const pg of r.scannedPages) { const { tiles, thumb } = await photoTiles(pg); routeUi.photo.items.push({ id: 'p' + genId(), tiles, thumb, status: 'queued', labels: [] }); }
+          renderView(); runPhotoQueue(); window.scrollTo(0, 0); return;
+        }
+        const list = draftStops(r);
+        if (!list.length) throw new Error('No addresses found in this file.');
+        setLabel(`Finding ${list.length} addresses…`);
+        geoArea = areaFromRoute(route);
+        const res = await geocodeForRoute(list.map((x) => x.address), (done, total) => setLabel(`Finding addresses… ${Math.min(done, total)} of ${total}`), list.map((x) => x.parts || null));
+        const stops = route.stops.slice(); const unmatched = (route.unmatched || []).slice(); let added = 0;
+        list.forEach((x, i) => {
+          const g = res[i];
+          if (!g || g.error) { unmatched.push(Object.assign({}, x, { error: g ? g.error : 'Address not found' })); return; }
+          insertCheapest(route, stops, Object.assign({}, x, { id: 's' + genId(), lat: g.lat, lng: g.lng, formatted: g.formatted, precision: g.precision, partial: !!g.partial, access: g.access || '', status: 'pending', reason: '', doneAt: null }));
+          added++;
+        });
+        setLabel('Re-planning the order…');
+        const rp = added ? await replanWithNew(route, stops) : { stops, replanned: false };
+        await applyStops(route, rp.stops, { unmatched });
+        renderView();
+        toast(`Added ${added} stop${added === 1 ? '' : 's'} from ${file.name}${rp.replanned ? ' and re-planned the order' : ''}${list.length - added ? `, ${list.length - added} need checking` : ''}.`, list.length - added ? 'err' : 'ok');
+      } catch (e) { el.value = ''; setLabel('Add from PDF or Excel'); toast(e.message, 'err'); }
+    },
     'route-file': async (el) => {
       const file = el.files && el.files[0]; if (!file) return;
-      try { routeUi.draft = await readRunSheet(file); renderView(); }
-      catch (e) { el.value = ''; toast(e.message, 'err'); }
+      const isPdf = /\.pdf$/i.test(file.name || '') || file.type === 'application/pdf';
+      if (isPdf) { routeUi.busy = 'Reading the PDF…'; renderView(); }
+      try {
+        const r = await readRunSheet(file);
+        routeUi.busy = '';
+        if (r.scannedPages) {
+          // Scanned PDF: each page goes through the label-photo reader.
+          routeUi.photo = { target: 'new', items: [] };
+          for (const pg of r.scannedPages) {
+            const { tiles, thumb } = await photoTiles(pg);
+            routeUi.photo.items.push({ id: 'p' + genId(), tiles, thumb, status: 'queued', labels: [] });
+          }
+          toast(`This PDF is a scan — reading its ${r.scannedPages.length} page${r.scannedPages.length > 1 ? 's' : ''} like label photos.`, 'ok');
+          renderView(); runPhotoQueue(); return;
+        }
+        routeUi.draft = r; renderView();
+      } catch (e) { routeUi.busy = ''; el.value = ''; renderView(); toast(e.message, 'err'); }
     },
     'route-map': (el) => {
       if (!routeUi.draft) return;

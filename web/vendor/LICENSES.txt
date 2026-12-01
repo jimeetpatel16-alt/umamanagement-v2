@@ -76,3 +76,5 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 Tesseract.js (tesseract.js, tesseract.js-core) and the English model (@tesseract.js-data/eng) — Apache License 2.0. https://github.com/naptha/tesseract.js
+
+pdf.js 3.11.174 (web/vendor/pdfjs) - Apache License 2.0, Copyright Mozilla Foundation. https://github.com/mozilla/pdf.js
