@@ -125,6 +125,7 @@
     bulkText: '',
     bulkRows: null, // null until parsed once; then an array of editable rows
     bulkBusy: false,
+    bulkPicStatus: '',
     bulkError: '',
     driverSubmissions: [],
     // Labour roster — simple name/mobile/type/company roster with its own
@@ -946,14 +947,21 @@
             <div data-label="Driver"><input type="text" list="driverNamesList" autocomplete="off" placeholder="Driver name" value="${esc(row.driverName)}" data-onchange="bulk-field" data-field="driverName" data-row="${row.id}"></div>
             <div data-label="Vehicle"><select data-onchange="bulk-field" data-field="vehicle" data-row="${row.id}">${vehicleOptions(row.vehicle)}</select></div>
             <div data-label="Company"><select data-onchange="bulk-field" data-field="companyName" data-row="${row.id}">${companyOptions(row.companyName)}</select></div>
-            <div data-label="Parcels"><input type="number" min="0" step="1" value="${row.parcels || 0}" ${perParcel ? '' : 'disabled placeholder="—"'} data-onchange="bulk-field" data-field="parcels" data-row="${row.id}"></div>
+            <div data-label="Parcels"><input type="number" min="0" step="1" value="${row.parcels || 0}" ${perParcel || row._pic ? '' : 'disabled placeholder="—"'} data-onchange="bulk-field" data-field="parcels" data-row="${row.id}"></div>
             <div data-label="Bonus"><input type="number" step="0.01" value="${row.bonus || 0}" data-onchange="bulk-field" data-field="bonus" data-row="${row.id}"></div>
             <div data-label="Adjust" title="Adjustment"><input type="number" step="0.01" value="${row.adjustment || 0}" data-onchange="bulk-field" data-field="adjustment" data-row="${row.id}"></div>
             <div data-label="Pay" class="tnum" style="font-weight:700;">${fmtMoney(total)}</div>
             <div data-label="Notes"><input type="text" placeholder="Optional" value="${esc(row.notes || '')}" data-onchange="bulk-field" data-field="notes" data-row="${row.id}"></div>
           </div>
           <button type="button" class="btn btn-sm btn-icon btn-danger" data-action="bulk-remove-row" data-row="${row.id}" title="Remove row" aria-label="Remove row">✕</button>
-        </div>`;
+        </div>
+        ${row._pic ? `<div class="pic-check ${row._issues && row._issues.length ? 'warn' : 'ok'}">
+          ${row._snippet ? `<img src="${row._snippet}" alt="This row in the picture">` : ''}
+          <div class="pic-notes">
+            ${row._issues && row._issues.length ? row._issues.map((t) => `<div>⚠ ${esc(t)}</div>`).join('') + `<button type="button" class="btn btn-sm" data-action="bulk-pic-ok" data-row="${row.id}">Looks right</button>` : `<div>✓ ${row._checked ? `Read the same ${row._reads >= 3 ? 'three times' : 'twice'}` : 'Checked'}</div>`}
+            ${row._newDriver ? `<div class="pic-new">New driver — will be added to Drivers when saved</div>` : ''}
+          </div>
+        </div>` : ''}`;
     }).join('');
 
     return `
@@ -964,11 +972,13 @@
           </div>
           <div style="width:34px;flex-shrink:0;"></div>
         </div>
+        ${rows.some((r) => r._pic) ? (() => { const pic = rows.filter((r) => r._pic); const bad = pic.filter((r) => r._issues && r._issues.length).length; return `<p class="pic-summary ${bad ? 'warn' : 'ok'}">${bad ? `⚠ ${bad} of ${pic.length} rows from the picture need a quick check (highlighted below). Fix the box, then tap <b>Looks right</b>.` : `✓ All ${pic.length} rows from the picture checked. Total parcels: ${pic.reduce((s, r) => s + (Number(r.parcels) || 0), 0)}.`}</p>`; })() : ''}
+        ${rows.length > 1 ? `<div class="bulk-all">Set for all rows: <select data-onchange="bulk-all" data-field="companyName"><option value="">Company…</option>${activeDeliveryCompanies().map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')}</select> <select data-onchange="bulk-all" data-field="vehicle"><option value="">Vehicle…</option>${VEHICLES.map((v) => `<option>${v}</option>`).join('')}</select></div>` : ''}
         ${rows.length ? `<div class="entry-rows">${rowsHtml}</div>` : `<div class="empty-state"><p>No rows parsed yet — add one manually or try parsing again.</p></div>`}
         <datalist id="driverNamesList">${driverDatalistOptions()}</datalist>
         <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;">
           <button class="btn btn-sm" data-action="bulk-add-row">+ Add a row</button>
-          <button class="btn btn-primary" data-action="bulk-save-all" style="margin-left:auto;" ${rows.length ? '' : 'disabled'}>Save All (${rows.length})</button>
+          <button class="btn btn-primary" data-action="bulk-save-all" style="margin-left:auto;" ${rows.length && !rows.some((r) => r._pic && r._issues && r._issues.length) ? '' : 'disabled'} title="${rows.some((r) => r._pic && r._issues && r._issues.length) ? 'Check the highlighted rows first' : ''}">Save All (${rows.length})</button>
         </div>
       </div>
     `;
@@ -982,7 +992,9 @@
         <textarea id="bulkTextArea" rows="5" placeholder="e.g. Ravi block 1 Amazon Car 5 parcels bonus 10&#10;Honey block 2 Amazon Van&#10;&#10;Or paste a table with columns: Driver, Block, Vehicle, Company, Parcels, Bonus, Adjustment, Notes" data-onchange="bulk-text-change" style="width:100%;margin-top:6px;resize:vertical;">${esc(state.bulkText)}</textarea>
         <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;align-items:center;">
           <button class="btn btn-primary" data-action="bulk-parse" ${state.bulkBusy || !state.bulkText.trim() ? 'disabled' : ''}>${state.bulkBusy ? 'Processing…' : '✨ Smart Parse'}</button>
+          <label class="btn ${state.bulkBusy ? 'disabled' : ''}">📷 Add from picture<input type="file" accept="image/*" multiple data-onchange="bulk-picture" hidden ${state.bulkBusy ? 'disabled' : ''}></label>
           ${state.bulkRows !== null ? `<button class="btn btn-sm" data-action="bulk-discard">Discard</button>` : ''}
+          ${state.bulkPicStatus ? `<span class="helptext">${esc(state.bulkPicStatus)}</span>` : ''}
           ${state.bulkError ? `<span style="color:var(--danger);font-size:0.85rem;">${esc(state.bulkError)}</span>` : ''}
         </div>
         <p class="helptext" style="margin-top:10px;">Paste one driver per line, or paste a tab-separated table copied from Excel. Smart Parse works on this local website without an API key; if an AI provider is available in the host environment, it will be used first. Review every row and confirm the company, block, vehicle and amounts before saving. The selected date above applies to every row in this batch.</p>
@@ -1025,6 +1037,7 @@
       <div class="toolbar" style="margin-bottom:16px;">
         <button class="btn btn-sm ${state.entryMode === 'single' ? 'btn-primary' : ''}" data-action="entry-mode" data-mode="single">Single Entry</button>
         <button class="btn btn-sm ${state.entryMode === 'bulk' ? 'btn-primary' : ''}" data-action="entry-mode" data-mode="bulk">✨ Bulk Add</button>
+        <label class="btn btn-sm">📷 From picture<input type="file" accept="image/*" multiple data-onchange="bulk-picture" hidden></label>
       </div>
 
       ${state.entryMode === 'bulk' ? renderBulkEntryCard() : renderSingleEntryCard()}
@@ -3604,6 +3617,269 @@
     const { data } = await w.recognize(tile);
     return parseOcrText(data && data.text);
   }
+  // ---------------------------------------------------------------
+  // Daily records from a picture of a table (block · status · id · driver · parcels).
+  // Read twice — on this device (free, unlimited) and by the AI — and the
+  // two readings are compared row by row, so anything uncertain is flagged.
+  // ---------------------------------------------------------------
+  function loadImageFile(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file); const img = new Image();
+      img.onload = () => resolve(img); img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(`${file.name || 'That file'} is not a picture this browser can open.`)); };
+      img.src = url;
+    });
+  }
+  const NUM_FIX = { O: '0', o: '0', D: '0', Q: '0', l: '1', I: '1', i: '1', '|': '1', S: '5', s: '5', B: '8', Z: '2', z: '2', g: '9', G: '6' };
+  function tokNumber(t) {
+    const raw = String(t || '').replace(/[.,:;'"`()\[\]]/g, '');
+    if (!raw || raw.length > 6) return null;
+    if (/^\d+$/.test(raw)) return { n: raw, fixed: false };
+    const digits = (raw.match(/\d/g) || []).length;
+    if (digits >= 1 && digits / raw.length >= 0.5 && [...raw].every((c) => /\d/.test(c) || NUM_FIX[c])) return { n: [...raw].map((c) => NUM_FIX[c] || c).join(''), fixed: true };
+    return null;
+  }
+  function tokName(t) {
+    const w = String(t || '').replace(/^[^A-Za-z]+|[^A-Za-z.]+$/g, '');
+    return /^[A-Za-z][A-Za-z'.-]*$/.test(w) ? w.replace(/\.$/, '') : '';
+  }
+  function normName(n) { return String(n || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim(); }
+  function editDist(a, b) {
+    if (a === b) return 0; const m = a.length, n = b.length; if (!m || !n) return m || n;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) { const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+    return prev[n];
+  }
+  function sameName(a, b) { const x = normName(a), y = normName(b); return !!x && !!y && (x === y || editDist(x, y) <= (Math.max(x.length, y.length) >= 10 ? 1 : 0)); }
+  // A known driver whose name is (almost) the same — one typo allowed in longer names.
+  function knownDriverFor(name) {
+    const n = normName(name); if (!n) return null;
+    let best = null, bestD = 99;
+    for (const d of state.drivers) { const k = normName(d.name); if (!k) continue; const dist = editDist(n, k); if (dist < bestD) { bestD = dist; best = d; } }
+    if (!best) return null;
+    if (bestD === 0) return { driver: best, exact: true };
+    if (bestD <= (n.length >= 12 ? 2 : n.length >= 7 ? 1 : 0)) return { driver: best, exact: false };
+    return null;
+  }
+  function median(arr) { const a = arr.filter(Number.isFinite).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : NaN; }
+  function pct(arr, q) { const a = arr.filter(Number.isFinite).sort((x, y) => x - y); return a.length ? a[Math.min(a.length - 1, Math.max(0, Math.round((a.length - 1) * q)))] : NaN; }
+  // Where each column sits, learned from the rows that read cleanly. Each cell
+  // reaches halfway to the next column, so nothing is cut off.
+  function tableColumns(rows, width) {
+    const good = rows.filter((r) => r.ref);
+    const use = good.length >= 2 ? good : rows;
+    if (!use.length) return null;
+    const bx0 = pct(use.map((r) => r.bx0), 0.1), bx1 = pct(use.map((r) => r.bx1), 0.9);
+    const sx0 = pct(use.map((r) => r.sx0), 0.5);
+    const nx0 = pct(use.map((r) => r.nx0), 0.1), nx1 = pct(use.map((r) => r.nx1), 0.9);
+    const px0 = pct(use.map((r) => r.px0), 0.1), px1 = pct(use.map((r) => r.px1), 0.9);
+    const rx1 = pct(good.map((r) => r.rx1), 0.9);
+    const right = Number.isFinite(sx0) && sx0 > bx1 ? (bx1 + sx0) / 2 : bx1 + (nx0 - bx1) / 4;
+    const nameL = Number.isFinite(rx1) && rx1 < nx0 ? (rx1 + nx0) / 2 : nx0 - (nx0 - right) / 3;
+    const split = (nx1 + px0) / 2;
+    return { block: [Math.max(0, bx0 - (right - bx1)), right], name: [nameL, split], parcels: [split, Math.min(width, px1 + (px0 - split))] };
+  }
+  // Capital I and small l look the same in many fonts. In a name written in
+  // capitals, a word starting with "l" + consonant/l is really "I"; an "I"
+  // between small letters is really "l".
+  function fixIl(name) {
+    const words = String(name || '').split(' ');
+    const caps = words.filter((w) => /^[A-Z]/.test(w)).length >= Math.max(1, words.length - 1);
+    let changed = false;
+    const out = words.map((w) => {
+      let x = w;
+      if (caps && /^l[^aeiou]/.test(x)) x = 'I' + x.slice(1);
+      if (/^Tl/.test(x)) x = 'I' + x.slice(1);
+      x = x.replace(/([a-z])I(?=[a-z])/g, '$1l');
+      if (x !== w) changed = true;
+      return x;
+    }).join(' ');
+    return { name: out, changed };
+  }
+  // Group OCR words into table rows and pick out block, driver name and parcels.
+  function tableRowsFromWords(words) {
+    const ws = words.filter((w) => w && w.text && w.text.trim() && w.bbox).map((w) => ({ t: w.text.trim(), c: Number(w.confidence) || 0, x0: w.bbox.x0, x1: w.bbox.x1, y0: w.bbox.y0, y1: w.bbox.y1, cy: (w.bbox.y0 + w.bbox.y1) / 2, h: w.bbox.y1 - w.bbox.y0 }));
+    if (!ws.length) return [];
+    const mh = median(ws.map((w) => w.h)) || 10;
+    ws.sort((a, b) => a.cy - b.cy);
+    const lines = [];
+    ws.forEach((w) => { const L = lines[lines.length - 1]; if (L && Math.abs(w.cy - L.cy) <= mh * 0.6) { L.words.push(w); L.cy = L.words.reduce((s, x) => s + x.cy, 0) / L.words.length; } else lines.push({ cy: w.cy, words: [w] }); });
+    const counts = {}; lines.forEach((L) => new Set(L.words.map((w) => w.t.toLowerCase())).forEach((t) => { counts[t] = (counts[t] || 0) + 1; }));
+    const common = (t) => lines.length >= 4 && counts[t.toLowerCase()] >= lines.length * 0.6;
+    const out = [];
+    lines.forEach((L) => {
+      const toks = L.words.sort((a, b) => a.x0 - b.x0);
+      const nums = toks.map((w, i) => ({ w, i, num: tokNumber(w.t) })).filter((x) => x.num);
+      const y0 = Math.min(...toks.map((w) => w.y0)), y1 = Math.max(...toks.map((w) => w.y1));
+      const base = { y0, y1, toks };
+      if (nums.length < 2) { out.push(Object.assign(base, { partial: true })); return; }
+      const first = nums[0], last = nums[nums.length - 1];
+      const mid = nums.slice(1, -1).filter((x) => x.num.n.length >= 3);
+      const from = mid.length ? mid[mid.length - 1].i + 1 : first.i + 1;
+      const nameToks = toks.slice(from, last.i).filter((w) => !tokNumber(w.t) && !common(w.t) && tokName(w.t));
+      if (!nameToks.length || nameToks.map((w) => tokName(w.t)).join('').length < 2) { out.push(Object.assign(base, { partial: true })); return; }
+      const ref = mid.length ? mid[mid.length - 1] : null;
+      out.push(Object.assign(base, {
+        block: first.num.n, name: nameToks.map((w) => tokName(w.t)).join(' '), parcels: Number(last.num.n),
+        ref: ref ? ref.num.n : '', rx1: ref ? ref.w.x1 : NaN,
+        bx0: first.w.x0, bx1: first.w.x1, sx0: toks[first.i + 1] && toks[first.i + 1] !== nameToks[0] ? toks[first.i + 1].x0 : NaN,
+        px0: last.w.x0, px1: last.w.x1, nx0: nameToks[0].x0, nx1: nameToks[nameToks.length - 1].x1,
+        conf: Math.min(first.w.c, last.w.c, ...nameToks.map((w) => w.c)), fixed: first.num.fixed || last.num.fixed,
+      }));
+    });
+    return out;
+  }
+  // Cut one cell out of the original picture, enlarged so its letters are ~44px tall.
+  function cropCell(img, k, x0, x1, y0, y1) {
+    const sx = x0, sy = y0, sw = Math.max(2, x1 - x0), sh = Math.max(2, y1 - y0);
+    const pad = 20, w = Math.round(sw * k), h = Math.round(sh * k);
+    const c = document.createElement('canvas'); c.width = w + pad * 2; c.height = h + pad * 2;
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.filter = 'grayscale(1) contrast(1.4)'; g.imageSmoothingQuality = 'high';
+    g.drawImage(img, sx, sy, sw, sh, pad, pad, w, h);
+    return c;
+  }
+  async function ocrTablePicture(img) {
+    const scale = Math.max(1, Math.min(3, 2000 / img.naturalWidth));
+    const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.filter = 'grayscale(1) contrast(1.5)'; g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height);
+    const w = await ocrWorker();
+    try {
+      // Reading 1: the whole picture at once.
+      await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' });
+      const { data } = await w.recognize(c, {}, { blocks: true, text: true });
+      let words = data && data.words;
+      if (!words || !words.length) { words = []; (data.blocks || []).forEach((b) => (b.paragraphs || []).forEach((p) => (p.lines || []).forEach((l) => (l.words || []).forEach((x) => words.push(x))))); }
+      const lines = tableRowsFromWords(words);
+      const full = lines.filter((l) => !l.partial);
+      const cols = tableColumns(full, c.width);
+      if (!cols || ![...cols.block, ...cols.name, ...cols.parcels].every(Number.isFinite)) return [];
+      // Every line with something in the block column is a row (rows reading 1 only half caught too).
+      const inCol = (t, col) => { const m = (t.x0 + t.x1) / 2; return m >= col[0] && m <= col[1]; };
+      const rows = lines.filter((l) => !l.partial || (l.toks.some((t) => inCol(t, cols.block) && tokNumber(t.t)) && l.toks.some((t) => inCol(t, cols.name) && tokName(t.t))));
+      // Reading 2: each cell on its own — numbers-only for block and parcels, letters-only for the name.
+      const mh = median(rows.map((r) => r.y1 - r.y0)) || 20;
+      const box = (r) => [Math.max(0, r.y0 - mh * 0.35) / scale, Math.min(c.height, r.y1 + mh * 0.35) / scale];
+      const k = Math.max(1, Math.min(6, 44 / (mh / scale)));
+      const cell = (col, y0, y1) => cropCell(img, k, col[0] / scale, col[1] / scale, y0, y1);
+      await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789' });
+      for (const r of rows) {
+        const [y0, y1] = box(r);
+        const b = await w.recognize(cell(cols.block, y0, y1)); r.b2 = (b.data.text || '').replace(/\D/g, '');
+        const p = await w.recognize(cell(cols.parcels, y0, y1)); r.p2 = (p.data.text || '').replace(/\D/g, '');
+      }
+      await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz .'-" });
+      for (const r of rows) {
+        const [y0, y1] = box(r);
+        const n = await w.recognize(cell(cols.name, y0, y1)); r.n2 = (n.data.text || '').replace(/\s+/g, ' ').replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '').trim();
+      }
+      // A reading that only lost a digit (17 vs 117) is the shorter one — keep the longer.
+      const pickNum = (cell, whole) => { const a = String(cell || ''), b = String(whole == null ? '' : whole); if (!a) return b; if (b.length > a.length && b.includes(a)) return b; return a; };
+      return rows.map((r) => ({
+        block: pickNum(r.b2, r.block), name: r.n2 || r.name || '', parcels: Number(pickNum(r.p2, r.parcels) || 0),
+        first: r.partial ? null : { block: r.block, name: r.name, parcels: r.parcels },
+        y0: r.y0 / scale, y1: r.y1 / scale,
+      })).filter((r) => r.block && r.name);
+    } finally { await w.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' }); }
+  }
+  function rowSnippet(img, y0, y1) {
+    const pad = Math.max(6, (y1 - y0) * 0.9);
+    const top = Math.max(0, y0 - pad), bottom = Math.min(img.naturalHeight, y1 + pad);
+    const k = Math.min(1, 720 / img.naturalWidth);
+    const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.max(1, Math.round((bottom - top) * k));
+    c.getContext('2d').drawImage(img, 0, top, img.naturalWidth, bottom - top, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.85);
+  }
+  async function aiReadTable(img) {
+    if (aiPhotoOff()) return null;
+    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    let q = 0.9, image = c.toDataURL('image/jpeg', q);
+    while (image.length > 1_800_000 && q > 0.4) { q -= 0.15; image = c.toDataURL('image/jpeg', q); }
+    try {
+      const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 60000);
+      const res = await fetch('/api/records/read-table', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image }), signal: ctl.signal });
+      clearTimeout(timer);
+      const body = await res.json().catch(() => ({}));
+      if (res.status === 429) { setAiPhotoOff(); return null; }
+      return res.ok && Array.isArray(body.rows) ? body.rows : null;
+    } catch (e) { return null; }
+  }
+  // Read one picture → rows ready for the Bulk Add review.
+  async function readRecordsPicture(file) {
+    const img = await loadImageFile(file);
+    const [ocr, ai] = await Promise.all([ocrTablePicture(img).catch(() => []), aiReadTable(img)]);
+    const aiRows = (ai || []).map((r) => ({ block: String(r.block || '').replace(/\D/g, ''), name: String(r.name || '').trim(), parcels: Number(r.parcels) }));
+    const used = new Set(); const rows = [];
+    ocr.forEach((o) => {
+      const il = fixIl(o.name); o.name = il.name; if (o.first) o.first.name = fixIl(o.first.name).name;
+      let k = aiRows.findIndex((a, i) => !used.has(i) && a.block === o.block);
+      if (k < 0) k = aiRows.findIndex((a, i) => !used.has(i) && sameName(a.name, o.name) && a.parcels === o.parcels);
+      const a = k >= 0 ? aiRows[k] : null; if (k >= 0) used.add(k);
+      const reads = [o, o.first, a].filter(Boolean);
+      const who = (x) => x === a ? 'the AI' : x === o ? 'cell check' : 'first read';
+      const issues = [];
+      const diff = (field, same, fmt) => { const odd = reads.filter((x) => !same(x[field], o[field])); if (odd.length) issues.push(`${field === 'name' ? 'Name' : field === 'block' ? 'Block' : 'Parcels'}: read as ${[o, ...odd].map((x) => `${fmt(x[field])} (${who(x)})`).join(', ')}`); };
+      diff('block', (x, y) => String(x) === String(y), (v) => v);
+      diff('name', sameName, (v) => `“${v}”`);
+      diff('parcels', (x, y) => Number(x) === Number(y), (v) => v);
+      if (reads.length < 2) issues.push('Only read once — please check against the picture');
+      if (il.changed && !(a && a.name === o.name)) issues.push(`Check capital I / small l in “${o.name}”`);
+      if (o.parcels > 400) issues.push('Unusually high parcel count — please check');
+      rows.push({ block: o.block, name: o.name, parcels: o.parcels, issues, snippet: rowSnippet(img, o.y0, o.y1), y: o.y0, checked: !issues.length, readings: reads.length });
+    });
+    aiRows.forEach((a, i) => {
+      if (used.has(i) || !a.name || !a.block) return;
+      rows.push({ block: a.block, name: a.name, parcels: Number.isFinite(a.parcels) ? a.parcels : 0, issues: ['Only the AI found this row — please check against the picture'], snippet: '', y: 1e9, checked: false, readings: 1 });
+    });
+    rows.sort((x, y) => x.y - y.y);
+    // Block numbers run in order down the table — flag one that doesn't fit.
+    rows.forEach((r, i) => {
+      const n = Number(r.block), prev = i ? Number(rows[i - 1].block) : null, next = rows[i + 1] ? Number(rows[i + 1].block) : null;
+      if (prev != null && next != null && !(n > prev && n < next) && next > prev) { r.issues.push(`Block ${r.block} is out of order (between ${prev} and ${next}) — please check`); r.checked = false; }
+      else if (prev != null && next == null && n <= prev) { r.issues.push(`Block ${r.block} is out of order (after ${prev}) — please check`); r.checked = false; }
+    });
+    URL.revokeObjectURL(img.src);
+    return { rows, twoReaders: !!ai };
+  }
+  function pictureRowToBulk(r) {
+    const known = knownDriverFor(r.name);
+    const issues = r.issues.slice();
+    if (known && !known.exact) issues.push(`Matched to existing driver “${known.driver.name}” (picture says “${r.name}”)`);
+    const company = activeDeliveryCompanies()[0];
+    return {
+      id: genId(), _new: true, _pic: true, _snippet: r.snippet, _reads: r.readings, _issues: issues, _checked: r.checked && (!known || known.exact), _newDriver: !known,
+      block: r.block, driverName: known ? known.driver.name : r.name, vehicle: (known && VEHICLES.includes(known.driver.vehicleType)) ? known.driver.vehicleType : 'Car',
+      companyName: company ? company.name : '', parcels: Number(r.parcels) || 0, bonus: 0, adjustment: 0, notes: '',
+    };
+  }
+  async function addRecordsFromPictures(files) {
+    files = [...files].filter((f) => f && (/^image\//.test(f.type) || /\.(png|jpe?g|webp|heic|gif|bmp)$/i.test(f.name || '')));
+    if (!files.length) return;
+    state.entryMode = 'bulk'; state.bulkBusy = true; state.bulkError = ''; state.bulkPicStatus = `Reading ${files.length} picture${files.length === 1 ? '' : 's'}…`; renderView();
+    try {
+      const existing = state.bulkRows || [];
+      const blocks = new Set(existing.filter((r) => r._pic).map((r) => r.block + '|' + normName(r.driverName)));
+      let added = 0, skipped = 0, two = true;
+      for (let i = 0; i < files.length; i++) {
+        state.bulkPicStatus = `Reading picture ${i + 1} of ${files.length}… (checking every row twice)`; renderView();
+        const res = await readRecordsPicture(files[i]);
+        if (!res.twoReaders) two = false;
+        res.rows.forEach((r) => {
+          const row = pictureRowToBulk(r); const key = row.block + '|' + normName(row.driverName);
+          if (blocks.has(key)) { skipped++; return; } // same row on an overlapping screenshot
+          blocks.add(key); existing.push(row); added++;
+        });
+      }
+      state.bulkRows = existing;
+      const flagged = existing.filter((r) => r._pic && r._issues && r._issues.length).length;
+      if (!added && !skipped) state.bulkError = "Couldn't find any rows in that picture. Use a clear screenshot of the table.";
+      else toast(`Read ${added} row${added === 1 ? '' : 's'}${skipped ? ` (${skipped} repeated row${skipped === 1 ? '' : 's'} skipped)` : ''}. ${flagged ? `${flagged} need a quick check — they're highlighted.` : two ? 'Every row matched on all three readings.' : 'Every row matched on both free readings.'}`, flagged ? 'err' : 'ok');
+    } catch (e) { state.bulkError = e.message || 'Could not read that picture.'; }
+    finally { state.bulkBusy = false; state.bulkPicStatus = ''; renderView(); }
+  }
+
   async function photoWorker() {
     photoWorkers++;
     try {
@@ -4948,8 +5224,13 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
         renderView();
       }
     },
+    'bulk-pic-ok': (el) => {
+      const row = (state.bulkRows || []).find((r) => r.id === el.dataset.row);
+      if (row) { row._issues = []; row._checked = false; renderView(); }
+    },
     'bulk-save-all': async () => {
       if (!state.bulkRows || !state.bulkRows.length) return;
+      if (state.bulkRows.some((r) => r._pic && r._issues && r._issues.length)) { toast('Check the highlighted rows first, then tap Looks right.', 'err'); return; }
       const n = await commitEntryRows(state.entryDate, state.bulkRows);
       if (n < 0) return;
       toast(`${n} record${n === 1 ? '' : 's'} saved.`, 'ok');
@@ -5281,8 +5562,11 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       const row = (state.bulkRows || []).find((r) => r.id === el.dataset.row);
       if (!row) return;
       row[el.dataset.field] = el.type === 'number' ? Number(el.value) : el.value;
+      if (row._pic && el.dataset.field === 'driverName') row._newDriver = !driverByNameLoose(el.value);
       renderView();
     },
+    'bulk-all': (el) => { if (!el.value) return; (state.bulkRows || []).forEach((r) => { r[el.dataset.field] = el.value; }); toast(`${el.dataset.field === 'vehicle' ? 'Vehicle' : 'Company'} set to ${el.value} for all rows.`, 'ok'); renderView(); },
+    'bulk-picture': (el) => { const files = el.files ? [...el.files] : []; el.value = ''; addRecordsFromPictures(files); },
     'rec-filter': (el) => { recordsUi[el.dataset.field] = el.value; renderView(); },
     'driver-search': (el) => { driversUi.search = el.value; renderView(); },
     'summary-custom': (el) => { summaryUi[el.dataset.field] = el.value; renderView(); },
@@ -5831,6 +6115,13 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       console.error('UMA action failed:', err);
       toast((err && err.message) ? err.message : 'That action could not be completed. Please try again.', 'err');
     }
+  });
+  // Paste a screenshot (Ctrl/Cmd+V) on Daily Entry to read it.
+  document.addEventListener('paste', (e) => {
+    if (state.route !== 'entry' || state.bulkBusy) return;
+    const files = [...((e.clipboardData && e.clipboardData.files) || [])].filter((f) => /^image\//.test(f.type));
+    if (!files.length) return;
+    e.preventDefault(); addRecordsFromPictures(files);
   });
   document.addEventListener('change', (e) => {
     const el = e.target.closest('[data-onchange]');

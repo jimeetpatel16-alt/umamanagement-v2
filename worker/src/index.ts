@@ -137,6 +137,19 @@ Rules:
 - Australian suburbs are real places: spell them correctly when the print is clear; if unsure, copy exactly and set confidence "low".
 - Never merge two deliveries into one, and never split one delivery into two.
 - If nothing readable, return {"labels":[]}.`;
+const TABLE_MODELS = ['@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/meta/llama-4-scout-17b-16e-instruct'];
+const TABLE_PROMPT = `You copy rows out of a screenshot of a delivery table. Each row has, from left to right: a row number, a status (often Chinese, e.g. 配送完成), a 4-digit code, a driver's name, and a parcel count.
+Return ONLY JSON, exactly: {"rows":[{"block":"the row number on the far left","name":"driver name exactly as written, same spelling and letter case","parcels":number from the far right column}]}
+Copy every row from top to bottom. Never skip, merge, guess or correct a name. Do not include the header row or the 4-digit code.`;
+function parseTableRows(text: string) {
+  const j = looseJson(text);
+  const rows: any[] = Array.isArray(j?.rows) ? j.rows : [];
+  return rows.slice(0, 300).map((r: any) => ({
+    block: String(r?.block ?? '').replace(/[^0-9]/g, '').slice(0, 8),
+    name: String(r?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
+    parcels: Number(String(r?.parcels ?? '').replace(/[^0-9]/g, '')),
+  })).filter((r) => r.block && r.name);
+}
 function aiText(out: any): string {
   if (out == null) return '';
   if (typeof out === 'string') return out;
@@ -612,6 +625,33 @@ async function api(request: Request, env: Env): Promise<Response> {
     }
     if (lastError === 'no-labels') return json({ labels: [] });
     return fail('Could not read this photo. Try a clearer photo or screenshot.', 502);
+  }
+  if (path === '/api/records/read-table' && method === 'POST') {
+    const account = await currentAccount(request, env);
+    if (!account) return fail('Sign in required.', 401);
+    if (!(['admin', 'manager'].includes(account.role) || (account.role === 'staff' && staffCanWrite(account, 'days')))) return fail('Forbidden.', 403);
+    if (!env.AI) return fail('Picture reading is not switched on yet (Workers AI binding missing).', 503);
+    const body = await jsonBody(request);
+    const image = String(body?.image || '');
+    if (!/^data:image\/(jpeg|png|webp);base64,/.test(image)) return fail('Send a JPEG, PNG or WebP picture.');
+    if (image.length > 2_000_000) return fail('Picture is too large.');
+    const input = { messages: [
+      { role: 'system', content: TABLE_PROMPT },
+      { role: 'user', content: [{ type: 'text', text: 'Copy every row of this table into the JSON.' }, { type: 'image_url', image_url: { url: image } }] },
+    ], max_tokens: 4000, temperature: 0 };
+    let last = '';
+    for (const model of TABLE_MODELS) {
+      try {
+        const rows = parseTableRows(aiText(await env.AI.run(model as any, input as any)));
+        if (rows.length) return json({ rows, model });
+        last = 'no-rows';
+      } catch (e: any) {
+        last = String(e?.message || e);
+        console.warn('read-table failed', model, last);
+        if (/limit|quota|neuron|4006/i.test(last)) return fail('Today\'s free AI allowance is used up.', 429);
+      }
+    }
+    return last === 'no-rows' ? json({ rows: [] }) : fail('Could not read this picture.', 502);
   }
   if (path === '/api/ai/chat' && method === 'POST') {
     const account = await currentAccount(request, env);
