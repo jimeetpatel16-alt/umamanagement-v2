@@ -130,8 +130,8 @@ const XL = (function () {
       ['Enter new records in the UMA Management web app (Daily Entry screen) — not directly in this file.', false],
       ['Each record belongs to a Company. A company either pays a Fixed rate per block, or a rate Per Parcel (rate × number of parcels).', false],
       ['Each company can set a different rate for Car, Van and Other — That Day Pay looks up the right rate for the row\'s Company AND Vehicle automatically from the Companies sheet.', false],
-      ['Driver Summary and Company Summary automatically calculate jobs and total pay.', false],
-      ['Daily Summary automatically calculates totals for every date.', false],
+      ['Driver Summary and Company Summary automatically calculate jobs, parcels and total pay.', false],
+      ['Daily Summary automatically calculates jobs, parcels and pay totals for every date.', false],
       ['Columns E-M on Driver Payments (Company, Parcels, Bonus, Adjustment, Final Payment, Payment Ref, Payment Status, Notes) were added by the web app — the original Date/Blocks/Driver Name/Vehicle columns are unchanged.', false],
       ['This workbook is a full export of the app\'s database and is regenerated each time you export — historical dates are never lost.', false],
     ];
@@ -227,10 +227,10 @@ const XL = (function () {
 
     // ---------------- Driver Summary ----------------
     const ds = wb.addWorksheet('Driver Summary');
-    ds.mergeCells('A1:I1');
+    ds.mergeCells('A1:J1');
     ds.getCell('A1').value = 'WEEKLY DRIVER SUMMARY';
     styleTitle(ds.getCell('A1'));
-    const dsHeaders = ['Driver Name', 'Total Jobs', 'Car Jobs', 'Van Jobs', 'Total Pay', 'Avg Pay / Job', 'Total Bonus', 'Total Adjustment', 'Total Final Payment'];
+    const dsHeaders = ['Driver Name', 'Total Jobs', 'Total Parcels', 'Car Jobs', 'Van Jobs', 'Total Pay', 'Avg Pay / Job', 'Total Bonus', 'Total Adjustment', 'Total Final Payment'];
     dsHeaders.forEach((h, i) => {
       const cell = ds.getRow(3).getCell(i + 1);
       cell.value = h;
@@ -243,35 +243,37 @@ const XL = (function () {
       const row = ds.getRow(dr);
       row.getCell(1).value = name;
       row.getCell(2).value = { formula: `IF(A${dr}="","",COUNTIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr}))` };
-      row.getCell(3).value = { formula: `IF(A${dr}="","",COUNTIFS('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$D$${headerRowIdx + 1}:$D$${lastDataRow},"Car"))` };
-      row.getCell(4).value = { formula: `IF(A${dr}="","",COUNTIFS('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$D$${headerRowIdx + 1}:$D$${lastDataRow},"Van"))` };
-      row.getCell(5).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$G$${headerRowIdx + 1}:$G$${lastDataRow}))` };
-      row.getCell(5).numFmt = CURRENCY_FMT;
-      row.getCell(6).value = { formula: `IF(A${dr}="","",IF(B${dr}=0,0,E${dr}/B${dr}))` };
+      // Total Parcels (col C) — sums the Parcels column (F) of Driver Payments for this driver.
+      row.getCell(3).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$F$${headerRowIdx + 1}:$F$${lastDataRow}))` };
+      row.getCell(4).value = { formula: `IF(A${dr}="","",COUNTIFS('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$D$${headerRowIdx + 1}:$D$${lastDataRow},"Car"))` };
+      row.getCell(5).value = { formula: `IF(A${dr}="","",COUNTIFS('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$D$${headerRowIdx + 1}:$D$${lastDataRow},"Van"))` };
+      row.getCell(6).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$G$${headerRowIdx + 1}:$G$${lastDataRow}))` };
       row.getCell(6).numFmt = CURRENCY_FMT;
-      row.getCell(7).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$H$${headerRowIdx + 1}:$H$${lastDataRow}))` };
+      row.getCell(7).value = { formula: `IF(A${dr}="","",IF(B${dr}=0,0,F${dr}/B${dr}))` };
       row.getCell(7).numFmt = CURRENCY_FMT;
-      row.getCell(8).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$I$${headerRowIdx + 1}:$I$${lastDataRow}))` };
+      row.getCell(8).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$H$${headerRowIdx + 1}:$H$${lastDataRow}))` };
       row.getCell(8).numFmt = CURRENCY_FMT;
-      row.getCell(9).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$J$${headerRowIdx + 1}:$J$${lastDataRow}))` };
+      row.getCell(9).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$I$${headerRowIdx + 1}:$I$${lastDataRow}))` };
       row.getCell(9).numFmt = CURRENCY_FMT;
+      row.getCell(10).value = { formula: `IF(A${dr}="","",SUMIF('Driver Payments'!$C$${headerRowIdx + 1}:$C$${lastDataRow},A${dr},'Driver Payments'!$J$${headerRowIdx + 1}:$J$${lastDataRow}))` };
+      row.getCell(10).numFmt = CURRENCY_FMT;
       dr++;
     });
     const dsTotalRow = dr;
     ds.getCell(dsTotalRow, 1).value = 'TOTAL';
-    [2, 3, 4, 5, 7, 8, 9].forEach((col) => {
+    [2, 3, 4, 5, 6, 8, 9, 10].forEach((col) => {
       const L = colLetter(col);
       const cell = ds.getRow(dsTotalRow).getCell(col);
       cell.value = { formula: `SUM(${L}${driverStart}:${L}${dsTotalRow - 1})` };
-      if ([5, 7, 8, 9].includes(col)) cell.numFmt = CURRENCY_FMT;
+      if ([6, 8, 9, 10].includes(col)) cell.numFmt = CURRENCY_FMT;
       styleTotal(cell);
     });
-    const totB = ds.getRow(dsTotalRow).getCell(6);
-    totB.value = { formula: `IF(B${dsTotalRow}=0,0,E${dsTotalRow}/B${dsTotalRow})` };
+    const totB = ds.getRow(dsTotalRow).getCell(7);
+    totB.value = { formula: `IF(B${dsTotalRow}=0,0,F${dsTotalRow}/B${dsTotalRow})` };
     totB.numFmt = CURRENCY_FMT;
     styleTotal(totB);
     styleTotal(ds.getRow(dsTotalRow).getCell(1));
-    [11, 20, 10, 10, 13, 13, 12, 14, 16].forEach((w, i) => (ds.getColumn(i + 1).width = w));
+    [11, 20, 13, 10, 10, 13, 13, 12, 14, 16].forEach((w, i) => (ds.getColumn(i + 1).width = w));
 
     // ---------------- Company Summary ----------------
     const cs = wb.addWorksheet('Company Summary');
@@ -326,10 +328,10 @@ const XL = (function () {
 
     // ---------------- Daily Summary ----------------
     const dsum = wb.addWorksheet('Daily Summary');
-    dsum.mergeCells('A1:H1');
+    dsum.mergeCells('A1:I1');
     dsum.getCell('A1').value = 'DAILY SUMMARY';
     styleTitle(dsum.getCell('A1'));
-    const dailyHeaders = ['Date', 'Total Jobs', 'Car Jobs', 'Van Jobs', 'Total Pay', 'Total Bonus', 'Total Adjustment', 'Total Final Payment'];
+    const dailyHeaders = ['Date', 'Total Jobs', 'Total Parcels', 'Car Jobs', 'Van Jobs', 'Total Pay', 'Total Bonus', 'Total Adjustment', 'Total Final Payment'];
     dailyHeaders.forEach((h, i) => {
       const c = dsum.getRow(3).getCell(i + 1);
       c.value = h;
@@ -342,29 +344,31 @@ const XL = (function () {
       row.getCell(1).value = toExcelDate(day.date);
       row.getCell(1).numFmt = DATE_FMT;
       row.getCell(2).value = { formula: `COUNTIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd})` };
-      row.getCell(3).value = { formula: `COUNTIFS('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$D$${headerRowIdx + 1}:$D$${lastDataRow},"Car")` };
-      row.getCell(4).value = { formula: `COUNTIFS('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$D$${headerRowIdx + 1}:$D$${lastDataRow},"Van")` };
-      row.getCell(5).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$G$${headerRowIdx + 1}:$G$${lastDataRow})` };
-      row.getCell(5).numFmt = CURRENCY_FMT;
-      row.getCell(6).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$H$${headerRowIdx + 1}:$H$${lastDataRow})` };
+      // Total Parcels (col C) — sums the Parcels column (F) of Driver Payments for this date.
+      row.getCell(3).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$F$${headerRowIdx + 1}:$F$${lastDataRow})` };
+      row.getCell(4).value = { formula: `COUNTIFS('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$D$${headerRowIdx + 1}:$D$${lastDataRow},"Car")` };
+      row.getCell(5).value = { formula: `COUNTIFS('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$D$${headerRowIdx + 1}:$D$${lastDataRow},"Van")` };
+      row.getCell(6).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$G$${headerRowIdx + 1}:$G$${lastDataRow})` };
       row.getCell(6).numFmt = CURRENCY_FMT;
-      row.getCell(7).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$I$${headerRowIdx + 1}:$I$${lastDataRow})` };
+      row.getCell(7).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$H$${headerRowIdx + 1}:$H$${lastDataRow})` };
       row.getCell(7).numFmt = CURRENCY_FMT;
-      row.getCell(8).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$J$${headerRowIdx + 1}:$J$${lastDataRow})` };
+      row.getCell(8).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$I$${headerRowIdx + 1}:$I$${lastDataRow})` };
       row.getCell(8).numFmt = CURRENCY_FMT;
+      row.getCell(9).value = { formula: `SUMIF('Driver Payments'!$A$${headerRowIdx + 1}:$A$${lastDataRow},A${dd},'Driver Payments'!$J$${headerRowIdx + 1}:$J$${lastDataRow})` };
+      row.getCell(9).numFmt = CURRENCY_FMT;
       dd++;
     });
     const dailyTotalRow = dd;
     dsum.getCell(dailyTotalRow, 1).value = 'TOTAL';
-    [2, 3, 4, 5, 6, 7, 8].forEach((col) => {
+    [2, 3, 4, 5, 6, 7, 8, 9].forEach((col) => {
       const L = colLetter(col);
       const cell = dsum.getRow(dailyTotalRow).getCell(col);
       cell.value = { formula: `SUM(${L}${dateStart}:${L}${dailyTotalRow - 1})` };
-      if ([5, 6, 7, 8].includes(col)) cell.numFmt = CURRENCY_FMT;
+      if ([6, 7, 8, 9].includes(col)) cell.numFmt = CURRENCY_FMT;
       styleTotal(cell);
     });
     styleTotal(dsum.getRow(dailyTotalRow).getCell(1));
-    [11, 11, 10, 10, 13, 12, 14, 16].forEach((w, i) => (dsum.getColumn(i + 1).width = w));
+    [11, 11, 13, 10, 10, 13, 12, 14, 16].forEach((w, i) => (dsum.getColumn(i + 1).width = w));
 
     // ---------------- Labour roster / logs / invoices sheets (additive) ----------------
     // Each is guarded on the payload actually containing that data, so a
