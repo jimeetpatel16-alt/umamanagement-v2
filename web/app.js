@@ -1430,32 +1430,41 @@
     if (summaryUi.range === 'today') return { from: today, to: today };
     if (summaryUi.range === 'week') return { from: toDateStr(startOfWeek(new Date())), to: today };
     if (summaryUi.range === 'month') { const n = new Date(); return { from: n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-01', to: today }; }
+    if (summaryUi.range === 'all') return { from: '0000-01-01', to: '9999-12-31' };
     return { from: summaryUi.from || '0000-01-01', to: summaryUi.to || '9999-12-31' };
   }
   function viewSummary() {
     const { from, to } = summaryRange();
     const byDriver = {};
+    const daily = [];
     state.days.forEach((day) => {
       if (day.date < from || day.date > to) return;
+      const d = { date: day.date, jobs: 0, parcels: 0, car: 0, van: 0, basePay: 0, bonus: 0, adjustment: 0 };
       day.records.forEach((rec) => {
-        const s = byDriver[rec.driverName] || { name: rec.driverName, jobs: 0, car: 0, van: 0, basePay: 0, bonus: 0, adjustment: 0 };
-        s.jobs++; if (rec.vehicle === 'Car') s.car++; else if (rec.vehicle === 'Van') s.van++;
+        const s = byDriver[rec.driverName] || { name: rec.driverName, jobs: 0, parcels: 0, car: 0, van: 0, basePay: 0, bonus: 0, adjustment: 0 };
+        const parcels = Number(rec.parcels) || 0;
+        s.jobs++; s.parcels += parcels; if (rec.vehicle === 'Car') s.car++; else if (rec.vehicle === 'Van') s.van++;
         s.basePay += Number(rec.baseRate) || 0; s.bonus += Number(rec.bonus) || 0; s.adjustment += Number(rec.adjustment) || 0;
         byDriver[rec.driverName] = s;
+        d.jobs++; d.parcels += parcels; if (rec.vehicle === 'Car') d.car++; else if (rec.vehicle === 'Van') d.van++;
+        d.basePay += Number(rec.baseRate) || 0; d.bonus += Number(rec.bonus) || 0; d.adjustment += Number(rec.adjustment) || 0;
       });
+      if (d.jobs) daily.push(d);
     });
+    daily.sort((a, b) => b.date.localeCompare(a.date));
     if (!summaryUi.onlyActive) {
-      state.drivers.forEach((d) => { if (!(d.name in byDriver)) { byDriver[d.name] = { name: d.name, jobs: 0, car: 0, van: 0, basePay: 0, bonus: 0, adjustment: 0 }; } });
+      state.drivers.forEach((d) => { if (!(d.name in byDriver)) { byDriver[d.name] = { name: d.name, jobs: 0, parcels: 0, car: 0, van: 0, basePay: 0, bonus: 0, adjustment: 0 }; } });
     }
     const names = Object.keys(byDriver);
     const rows = names.map((n) => byDriver[n]).sort((a, b) => (b.basePay + b.bonus + b.adjustment) - (a.basePay + a.bonus + a.adjustment));
-    const totals = rows.reduce((acc, r) => ({ jobs: acc.jobs + r.jobs, car: acc.car + r.car, van: acc.van + r.van, basePay: acc.basePay + r.basePay, bonus: acc.bonus + r.bonus, adjustment: acc.adjustment + r.adjustment }), { jobs: 0, car: 0, van: 0, basePay: 0, bonus: 0, adjustment: 0 });
+    const totals = rows.reduce((acc, r) => ({ jobs: acc.jobs + r.jobs, parcels: acc.parcels + r.parcels, car: acc.car + r.car, van: acc.van + r.van, basePay: acc.basePay + r.basePay, bonus: acc.bonus + r.bonus, adjustment: acc.adjustment + r.adjustment }), { jobs: 0, parcels: 0, car: 0, van: 0, basePay: 0, bonus: 0, adjustment: 0 });
 
     const body = rows.length ? rows.map((r) => {
       const final = r.basePay + r.bonus + r.adjustment;
       const avg = r.jobs ? final / r.jobs : 0;
-      return `<tr><td>${esc(r.name)}</td><td class="tnum">${r.jobs}</td><td class="tnum">${r.car}</td><td class="tnum">${r.van}</td><td class="tnum">${fmtMoney(r.basePay)}</td><td class="tnum">${fmtMoney(r.bonus)}</td><td class="tnum">${fmtMoney(r.adjustment)}</td><td class="tnum" style="font-weight:700;">${fmtMoney(final)}</td><td class="tnum">${fmtMoney(avg)}</td></tr>`;
-    }).join('') : `<tr><td colspan="9"><div class="empty-state">No activity in this range.</div></td></tr>`;
+      return `<tr><td>${esc(r.name)}</td><td class="tnum">${r.jobs}</td><td class="tnum">${r.parcels}</td><td class="tnum">${r.car}</td><td class="tnum">${r.van}</td><td class="tnum">${fmtMoney(r.basePay)}</td><td class="tnum">${fmtMoney(r.bonus)}</td><td class="tnum">${fmtMoney(r.adjustment)}</td><td class="tnum" style="font-weight:700;">${fmtMoney(final)}</td><td class="tnum">${fmtMoney(avg)}</td></tr>`;
+    }).join('') : `<tr><td colspan="10"><div class="empty-state">No activity in this range.</div></td></tr>`;
+    const dailyBody = daily.map((d) => `<tr><td class="tnum">${fmtDateHuman(d.date)}</td><td class="tnum">${d.jobs}</td><td class="tnum">${d.parcels}</td><td class="tnum">${d.car}</td><td class="tnum">${d.van}</td><td class="tnum">${fmtMoney(d.basePay)}</td><td class="tnum">${fmtMoney(d.bonus)}</td><td class="tnum">${fmtMoney(d.adjustment)}</td><td class="tnum" style="font-weight:700;">${fmtMoney(d.basePay + d.bonus + d.adjustment)}</td></tr>`).join('');
     const totalFinal = totals.basePay + totals.bonus + totals.adjustment;
 
     return `
@@ -1471,6 +1480,7 @@
             <button class="btn btn-sm ${summaryUi.range === 'today' ? 'btn-primary' : ''}" data-action="summary-range" data-range="today">Today</button>
             <button class="btn btn-sm ${summaryUi.range === 'week' ? 'btn-primary' : ''}" data-action="summary-range" data-range="week">This Week</button>
             <button class="btn btn-sm ${summaryUi.range === 'month' ? 'btn-primary' : ''}" data-action="summary-range" data-range="month">This Month</button>
+            <button class="btn btn-sm ${summaryUi.range === 'all' ? 'btn-primary' : ''}" data-action="summary-range" data-range="all">All time</button>
             <button class="btn btn-sm ${summaryUi.range === 'custom' ? 'btn-primary' : ''}" data-action="summary-range" data-range="custom">Custom</button>
             ${summaryUi.range === 'custom' ? `<input type="date" value="${summaryUi.from}" data-onchange="summary-custom" data-field="from"><input type="date" value="${summaryUi.to}" data-onchange="summary-custom" data-field="to">` : ''}
           </div>
@@ -1482,9 +1492,18 @@
       </div>
       <div class="table-wrap">
         <table class="data">
-          <thead><tr><th>Driver</th><th>Total Jobs</th><th>Car Jobs</th><th>Van Jobs</th><th>Total Pay</th><th>Bonus</th><th>Adjustment</th><th>Final Payment</th><th>Avg / Job</th></tr></thead>
+          <thead><tr><th>Driver</th><th>Total Jobs</th><th>Parcels</th><th>Car Jobs</th><th>Van Jobs</th><th>Total Pay</th><th>Bonus</th><th>Adjustment</th><th>Final Payment</th><th>Avg / Job</th></tr></thead>
           <tbody>${body}</tbody>
-          <tfoot><tr><td>TOTAL</td><td class="tnum">${totals.jobs}</td><td class="tnum">${totals.car}</td><td class="tnum">${totals.van}</td><td class="tnum">${fmtMoney(totals.basePay)}</td><td class="tnum">${fmtMoney(totals.bonus)}</td><td class="tnum">${fmtMoney(totals.adjustment)}</td><td class="tnum">${fmtMoney(totalFinal)}</td><td class="tnum">${fmtMoney(totals.jobs ? totalFinal / totals.jobs : 0)}</td></tr></tfoot>
+          <tfoot><tr><td>TOTAL</td><td class="tnum">${totals.jobs}</td><td class="tnum">${totals.parcels}</td><td class="tnum">${totals.car}</td><td class="tnum">${totals.van}</td><td class="tnum">${fmtMoney(totals.basePay)}</td><td class="tnum">${fmtMoney(totals.bonus)}</td><td class="tnum">${fmtMoney(totals.adjustment)}</td><td class="tnum">${fmtMoney(totalFinal)}</td><td class="tnum">${fmtMoney(totals.jobs ? totalFinal / totals.jobs : 0)}</td></tr></tfoot>
+        </table>
+      </div>
+
+      <h2 style="margin:28px 0 10px;font-size:1.15rem;">Daily Summary</h2>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Date</th><th>Total Jobs</th><th>Parcels</th><th>Car Jobs</th><th>Van Jobs</th><th>Total Pay</th><th>Bonus</th><th>Adjustment</th><th>Final Payment</th></tr></thead>
+          <tbody>${dailyBody || `<tr><td colspan="9"><div class="empty-state">No activity in this range.</div></td></tr>`}</tbody>
+          <tfoot><tr><td>TOTAL</td><td class="tnum">${totals.jobs}</td><td class="tnum">${totals.parcels}</td><td class="tnum">${totals.car}</td><td class="tnum">${totals.van}</td><td class="tnum">${fmtMoney(totals.basePay)}</td><td class="tnum">${fmtMoney(totals.bonus)}</td><td class="tnum">${fmtMoney(totals.adjustment)}</td><td class="tnum">${fmtMoney(totalFinal)}</td></tr></tfoot>
         </table>
       </div>
     `;
