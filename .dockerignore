@@ -1,0 +1,11 @@
+**/node_modules
+**/.data
+**/.wrangler
+**/dist
+.git
+worker
+*.md
+*.txt
+!web/vendor/LICENSES.txt
+web/app.js.before-*
+server/test

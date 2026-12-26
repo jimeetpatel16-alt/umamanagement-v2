@@ -38,37 +38,6 @@
   <button id="aiFab" class="ai-fab" type="button" data-action="ai-help-open" aria-label="Ask AI" hidden><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" fill="currentColor"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" fill="currentColor"/></svg><span>Ask AI</span></button>
   <div id="modal-root"></div>
   <div id="toasts" aria-live="polite" aria-atomic="true"></div>
-  <script>
-    // Try several ExcelJS CDNs, but keep the main application usable when export
-    // libraries are blocked by a network filter or an offline connection.
-    (function () {
-      var sources = [
-        'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js',
-        'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js',
-        'https://unpkg.com/exceljs@4.4.0/dist/exceljs.min.js'
-      ];
-      function loadApp() {
-        var excel = document.createElement('script');
-        excel.src = 'excel.js';
-        excel.onload = function () {
-          var app = document.createElement('script');
-          app.src = 'app.js';
-          app.onerror = function () { document.getElementById('gate').textContent = 'Unable to load UMA Management. Refresh the page or check the deployed files.'; };
-          document.body.appendChild(app);
-        };
-        excel.onerror = function () { window.UMA_EXCELJS_LOAD_ERROR = true; var app = document.createElement('script'); app.src = 'app.js'; document.body.appendChild(app); };
-        document.body.appendChild(excel);
-      }
-      function trySource(i) {
-        if (i >= sources.length) { window.UMA_EXCELJS_LOAD_ERROR = true; loadApp(); return; }
-        var script = document.createElement('script');
-        script.src = sources[i];
-        script.onload = function () { if (window.ExcelJS) loadApp(); else trySource(i + 1); };
-        script.onerror = function () { trySource(i + 1); };
-        document.head.appendChild(script);
-      }
-      trySource(0);
-    })();
-  </script>
+  <script src="boot.js"></script>
 </body>
 </html>

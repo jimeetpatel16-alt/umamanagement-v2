@@ -5,3 +5,6 @@
 
 # old local backups
 web/app.js.before-*
+server/dist/
+server/.data/
+.data/

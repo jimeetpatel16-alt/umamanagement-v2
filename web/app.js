@@ -322,13 +322,13 @@
   // ---------------------------------------------------------------
   async function initDb() {
     let db = null, dl = null, sm = null;
-    // Prefer the shared Cloudflare Worker whenever it is available. Never
+    // Prefer the shared server (AWS) whenever it is available. Never
     // silently fall back if its health check advertises D1 but subsequently fails.
     try {
       const response = await fetch('/api/health', { credentials: 'same-origin', cache: 'no-store' });
       if (response.ok) {
         const health = await response.json();
-        if (health && health.storage === 'd1' && health.service === 'UMA Management Shared D1') {
+        if (health && (health.shared === true || (health.storage === 'd1' && health.service === 'UMA Management Shared D1'))) {
           db = makeRemoteDbShim();
           state.remoteDb = true;
           state.usingFallback = false;
@@ -1646,7 +1646,7 @@
     try {
       const payload = exportPayload();
       if (!payload.days.length) { toast('No records match this export selection.', 'err'); return; }
-      if (!window.ExcelJS && !window.UMA_EXCELJS_LOAD_ERROR) throw new Error('ExcelJS library is not available yet. Refresh the page and try again.');
+      await excelLib();
       const wb = await XL.buildWorkbook(payload);
       const blob = await XL.workbookToBlob(wb);
       const stamp = todayStr();
@@ -1656,7 +1656,7 @@
     } catch (e) {
       if (e && e.code === 'declined') return;
       console.error(e);
-      toast('Could not build the workbook: ' + (e && e.message ? e.message : e) + (window.UMA_EXCELJS_LOAD_ERROR ? ' ExcelJS could not load from available CDNs; check internet/content blockers.' : ''), 'err');
+      toast('Could not build the workbook: ' + (e && e.message ? e.message : e) + '', 'err');
     }
   }
 
@@ -1666,6 +1666,7 @@
     if (!input || !input.files || !input.files[0]) { toast('Choose a file first.', 'err'); return; }
     try {
       const buf = await input.files[0].arrayBuffer();
+      await excelLib();
       const parsed = await XL.parseImportWorkbook(buf);
       importPreviewRows = parsed.rows;
       const existingKeys = new Set(allRecordsFlat().map((r) => [r.date, r.driverName, String(r.block || '').toLowerCase()].join('|')));
@@ -2384,7 +2385,7 @@
     } else if (/\.csv$|\.txt$/i.test(name)) {
       rows = parseCsv(await file.text());
     } else if (/\.xlsx$/i.test(name)) {
-      if (!window.ExcelJS) throw new Error('The Excel reader is still loading. Wait a moment and try again.');
+      await excelLib();
       const wb = new window.ExcelJS.Workbook();
       await wb.xlsx.load(await file.arrayBuffer());
       const ws = wb.worksheets.find((w) => w.actualRowCount > 1) || wb.worksheets[0];
@@ -6246,7 +6247,8 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
           console.error('UMA shared database startup failed:', error);
           document.getElementById('shell').classList.add('hidden');
           document.getElementById('gate').classList.remove('hidden');
-          document.getElementById('gate').innerHTML = `<div class="gate-card card"><h2>Shared database unavailable</h2><p class="helptext">UMA Management could not connect to the shared Cloudflare database. Your existing device data has not been changed. Please contact the administrator or try again later.</p><button class="btn btn-primary gate-submit" type="button" onclick="location.reload()">Retry connection</button></div>`;
+          document.getElementById('gate').innerHTML = `<div class="gate-card card"><h2>Shared database unavailable</h2><p class="helptext">UMA Management could not connect to the server. Please check your connection, or contact the administrator if this keeps happening.</p><button class="btn btn-primary gate-submit" type="button" id="gateRetry">Retry connection</button></div>`;
+          document.getElementById('gateRetry').addEventListener('click', () => location.reload());
         }
       }
     } else {
@@ -7290,6 +7292,12 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
   // ---- Invoice PDF ------------------------------------------------------
   // jsPDF + AutoTable are served from /vendor and loaded only when needed.
   const scriptLoads = {};
+  // The Excel library is large, so it is only loaded the first time it's needed.
+  async function excelLib() {
+    if (window.ExcelJS) return window.ExcelJS;
+    try { await loadScriptOnce('vendor/exceljs.min.js'); } catch (e) { throw new Error('Could not load the Excel tool. Check your connection and try again.'); }
+    return window.ExcelJS;
+  }
   function loadScriptOnce(src) {
     if (!scriptLoads[src]) {
       scriptLoads[src] = new Promise((resolve, reject) => {
