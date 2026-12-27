@@ -94,18 +94,18 @@ export async function securitySettings(env: AppEnv) {
 }
 
 // ---- tickets: short-lived steps of a sign-in (2FA, setup, invite, reset) ----
-async function issueTicket(env: AppEnv, staffId: string, purpose: string, ttlSeconds: number, extra: Record<string, unknown> = {}) {
+export async function issueTicket(env: AppEnv, staffId: string, purpose: string, ttlSeconds: number, extra: Record<string, unknown> = {}) {
   const token = randomToken(24);
   await env.store.put(TICKETS, sha256(token), { staffId, purpose, attempts: 0, ...extra }, { expiresAt: Math.floor(env.clock().getTime() / 1000) + ttlSeconds });
   return token;
 }
-async function readTicket(env: AppEnv, token: unknown, purposes: string[]) {
+export async function readTicket(env: AppEnv, token: unknown, purposes: string[]) {
   if (!token || typeof token !== 'string' || token.length > 200) return null;
   const doc = await env.store.get(TICKETS, sha256(token));
   if (!doc || !purposes.includes(doc.data.purpose)) return null;
   return { id: doc.id, ...doc.data } as { id: string; staffId: string; purpose: string; attempts: number; [k: string]: any };
 }
-async function bumpTicket(env: AppEnv, t: { id: string; attempts: number }, max = 5) {
+export async function bumpTicket(env: AppEnv, t: { id: string; attempts: number }, max = 5) {
   const doc = await env.store.get(TICKETS, t.id);
   if (!doc) return false;
   const attempts = Number(doc.data.attempts || 0) + 1;
@@ -214,7 +214,14 @@ async function afterFirstFactor(request: Request, env: AppEnv, staffId: string, 
   const profile = (await env.store.get('staff', staffId))?.data;
   if (!profile || profile.active === false || profile.active === 0) return fail('This account is inactive. Contact your administrator.', 403);
   const account = safeAccount(staffId, profile);
-  if (!isElevated(account)) return createSession(request, env, account);
+  if (!isElevated(account)) {
+    if (profile.emailVerified === false && profile.email) {
+      const { sendVerifyCode } = await import('./routes-onboarding.js');
+      await sendVerifyCode(env, staffId, profile);
+      return json({ verify: true, ticket: await issueTicket(env, staffId, 'verify', 60 * 60), email: maskEmail(profile.email) });
+    }
+    return createSession(request, env, account);
+  }
   const needs = [...(!row.pwHash ? ['password'] : []), ...(!row.totpEnc ? ['totp'] : [])];
   if (needs.length) return json({ setup: true, needs, ticket: await issueTicket(env, staffId, 'setup', 20 * 60), name: account.name });
   return json({ mfa: true, ticket: await issueTicket(env, staffId, 'mfa', 10 * 60), name: account.name });
@@ -297,7 +304,9 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
 
   if (path === '/api/auth/status' && method === 'GET') {
     const rows = await env.store.list(AUTH);
-    return json({ hasAccounts: rows.some((r) => r.data.active === 1), emailEnabled: env.mail.enabled });
+    const { complianceSettings } = await import('./compliance.js');
+    const open = (await complianceSettings(env)).registrationOpen && (await env.store.list('companies')).some((c) => c.data?.registrationOpen && c.data?.active !== false);
+    return json({ hasAccounts: rows.some((r) => r.data.active === 1), emailEnabled: env.mail.enabled, registrationOpen: open });
   }
 
   if (path === '/api/auth/me' && method === 'GET') {
@@ -574,6 +583,7 @@ export async function userAdminRoutes(request: Request, env: AppEnv, path: strin
   return null;
 }
 
+export const maskEmail = (e: string) => String(e).replace(/^(.)(.*)(@.*)$/, (_m, a, b, c) => a + '*'.repeat(Math.min(6, b.length)) + c);
 export const roleLabel = (r: string) => ({ admin: 'Main Admin', manager: 'Manager', staff: 'Staff', subadmin: 'Sub-Admin', driver: 'Driver', labour: 'Labour' } as Record<string, string>)[r] || r;
 
 /** Security summary for the Users list (no secrets). */

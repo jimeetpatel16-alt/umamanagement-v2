@@ -2,9 +2,11 @@
 // when it handles the path, or null to let the next one try.
 import type { AppEnv } from './env.js';
 import { activityRoutes } from './routes-activity.js';
+import { onboardingRoutes } from './routes-onboarding.js';
+import { notificationRoutes } from './notify.js';
 
 type Handler = (request: Request, env: AppEnv, path: string, method: string) => Promise<Response | null>;
-const MODULES: Handler[] = [activityRoutes];
+const MODULES: Handler[] = [activityRoutes, onboardingRoutes, notificationRoutes];
 
 export async function extraRoutes(request: Request, env: AppEnv, path: string, method: string) {
   for (const m of MODULES) {

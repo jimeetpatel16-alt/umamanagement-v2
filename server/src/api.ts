@@ -14,6 +14,11 @@ import {
 import { ACTIVITY, diff, logActivity } from './activity.js';
 import { passwordProblem } from './security/policy.js';
 import { extraRoutes } from './routes.js';
+import { joinCodeFor } from './routes-onboarding.js';
+import { complianceSettings, WORKING_STATUSES } from './compliance.js';
+
+// Onboarding fields only change through the onboarding workflow (routes-onboarding.ts).
+const PROTECTED_DRIVER_FIELDS = ['onboardingStatus', 'statusChangedAt', 'submittedAt', 'approvedAt', 'approvedBy', 'statusReason', 'infoRequest', 'selfRegistered', 'emailVerified', 'onboardingLegacy'];
 
 type Env = AppEnv;
 export { json, fail };
@@ -71,6 +76,7 @@ export async function saveDocument(env: Env, collection: string, id: string, dat
       if (problem) throw new Error(problem);
     }
   }
+  if (collection === 'companies' && !merged.joinCode) merged.joinCode = joinCodeFor();
   if (Buffer.byteLength(JSON.stringify(merged)) > MAX_DOC_BYTES) throw new Error('This record is too large to save.');
   const timestamp = now();
   const createdAt = merged.createdAt || merged.created_at || existing?.createdAt || timestamp;
@@ -392,6 +398,7 @@ function publicView(collection: string, data: any, account: Account, ctx: Ctx) {
     const driverName = String(ctx.ownDriver?.name || account.name).trim().toLowerCase();
     return { ...data, records: (data?.records || []).filter((r: any) => String(r.driverName || r.driver_name || '').trim().toLowerCase() === driverName) };
   }
+  if (collection === 'driverDocuments') { const { fileKey, sha256, ...rest } = data || {}; return rest; }
   if (collection !== 'settings') return data;
   if (account.role === 'admin') {
     if (account.adminPermissions.includes('finance.view')) return data;
@@ -461,6 +468,15 @@ function describe(collection: string, data: any, id: string) {
   };
   const name = data?.name || data?.invoiceRef || data?.date || data?.labourName || data?.driverName || id;
   return `${label[collection] || collection} ${collection === 'staff' && data?.role ? `(${roleLabel(String(data.role))}) ` : ''}"${String(name).slice(0, 80)}"`;
+}
+
+/** Drivers who aren't approved (or whose documents have expired) can't record delivery work. */
+async function driverWorkBlocked(env: Env, account: Account, ctx: Ctx, collection: string) {
+  if (account.role !== 'driver' || !['driverSubmissions', 'routes', 'routePhotos'].includes(collection)) return '';
+  const status = String(ctx.ownDriver?.onboardingStatus || 'approved');
+  if (!WORKING_STATUSES.includes(status as any)) return 'Your driver account is not approved for work yet. Check your onboarding page.';
+  if (status === 'compliance_overdue' && (await complianceSettings(env)).blockOverdueDrivers) return 'One of your documents has expired. Upload the current one on your onboarding page before starting work.';
+  return '';
 }
 
 // ---- The API ---------------------------------------------------------------------
@@ -741,6 +757,14 @@ async function api(request: Request, env: Env): Promise<Response> {
       const siteError = await labourSiteError(env, String(ctx.ownLabour?.companyId || body?.companyId || ''), body?.clockInLocation, 'clock in');
       if (siteError) return fail(siteError, 403);
     }
+    if (collection === 'drivers') {
+      for (const k of PROTECTED_DRIVER_FIELDS) delete body[k];
+      // Drivers added by an admin or Sub-Admin are already working for you; self-registered drivers go through onboarding.
+      body.onboardingStatus = 'approved';
+      body.addedBy = account.name;
+    }
+    const blocked = await driverWorkBlocked(env, account, ctx, collection);
+    if (blocked) return fail(blocked, 403);
     let saved;
     try { saved = await saveDocument(env, collection, newId, body, 'set', account); }
     catch (error) { return fail(error instanceof Error ? error.message : 'Could not save record.'); }
@@ -833,6 +857,11 @@ async function api(request: Request, env: Env): Promise<Response> {
         if (siteError) return fail(siteError, 403);
       }
     }
+    if (collection === 'drivers' && existing) {
+      for (const k of PROTECTED_DRIVER_FIELDS) { if (k in existing) body[k] = existing[k]; else delete body[k]; }
+    }
+    const blockedPut = await driverWorkBlocked(env, account, ctx, collection);
+    if (blockedPut) return fail(blockedPut, 403);
     // PATCH is always partial. Driver/Labour/Sub-Admin PUTs are merged too, so they can never wipe fields they can't see.
     const writeMode: 'set' | 'update' = method === 'PATCH' || (method === 'PUT' && ['driver', 'labour', 'subadmin'].includes(account.role)) ? 'update' : 'set';
     let saved;

@@ -22,6 +22,8 @@ export type Config = {
   encryptionKey: string;
   webDir: string;
   isProduction: boolean;
+  /** S3 uploads are checked by GuardDuty Malware Protection (set by the CloudFormation template). */
+  malwareScan: boolean;
 };
 
 export type AppEnv = {
@@ -29,6 +31,8 @@ export type AppEnv = {
   blobs: BlobStore;
   AI?: AiRunner;
   mail: Mailer;
+  /** Optional SMS sender (Amazon SNS); undefined when SMS is switched off. */
+  sms?: (to: string, text: string) => Promise<boolean>;
   config: Config;
   /** Current time; tests move it forward to check expiry reminders. */
   clock: () => Date;
@@ -61,6 +65,7 @@ export function envFromProcess(e: NodeJS.ProcessEnv = process.env): AppEnv {
       encryptionKey: e.APP_ENCRYPTION_KEY || '',
       webDir: e.WEB_DIR ? resolve(e.WEB_DIR) : findWebDir(),
       isProduction: e.NODE_ENV === 'production',
+      malwareScan: e.MALWARE_SCAN === '1',
     },
   };
 }
