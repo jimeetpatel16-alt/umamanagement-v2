@@ -441,6 +441,7 @@
       loadDriverSubmissions(), loadLabour(), loadLabourShifts(), loadLabourLogs(), loadInvoices(),
       loadRateCards(), loadAuditLog(), loadDeliveryBlocks(), loadDriverAssignments(), loadRoutes(),
     ]);
+    if (state.session && state.session.role === 'driver') await loadOnboarding();
   }
 
   async function saveDay(date, records) {
@@ -561,6 +562,9 @@
     { id: 'dashboard', label: 'Dashboard', mono: 'DB', roles: ['admin', 'manager', 'staff', 'subadmin'] },
     { id: 'entry', label: 'Daily Entry', mono: 'EN', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
     { id: 'records', label: 'Records', mono: 'RC', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
+    { id: 'applications', label: 'Driver Onboarding', mono: 'OB', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'documents', label: 'Documents', mono: 'DO', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'driver-review', label: 'Driver', mono: 'DV', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view', hidden: true },
     { id: 'drivers', label: 'Drivers', mono: 'DR', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'companies', label: 'Companies', mono: 'CO', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'labour', label: 'Labour', mono: 'LB', roles: ['admin', 'manager'] },
@@ -579,6 +583,7 @@
     { id: 'activity', label: 'Activity Log', mono: 'AL', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'users', label: 'Users & Access', mono: 'UA', roles: ['admin'], perm: 'users.manage' },
     { id: 'settings', label: 'Settings', mono: 'ST', roles: ['admin'], perm: 'settings.manage' },
+    { id: 'onboarding', label: 'My Application', mono: 'MA', roles: ['driver'] },
     { id: 'driver-route', label: 'Route', mono: 'RT', roles: ['driver'] },
     { id: 'driver-submit', label: "Today's Deliveries", mono: 'DD', roles: ['driver'] },
     { id: 'driver-my-history', label: 'My Submissions', mono: 'MS', roles: ['driver'] },
@@ -610,6 +615,7 @@
     const nav = NAV.find((n) => n.id === route);
     if (!nav || !nav.roles) return true;
     if (route === 'account') return !!role;
+    if (role === 'driver' && !driverCanWork() && route !== 'onboarding') return false;
     if (role === 'staff') return staffPageList(state.session && state.session.pages).includes(route);
     if (!nav.roles.includes(role)) return false;
     if (nav.perm && (role === 'subadmin' || role === 'admin')) return role === 'admin' && !(nav.perm in ADMIN_PERMS_LIST) ? true : hasPerm(nav.perm);
@@ -617,7 +623,7 @@
   }
   const ADMIN_PERMS_LIST = { 'users.manage': 1, 'settings.manage': 1, 'finance.view': 1 };
   function homeRoute(role) {
-    if (role === 'driver') return 'driver-submit';
+    if (role === 'driver') return driverCanWork() ? 'driver-submit' : 'onboarding';
     if (role === 'labour') return 'labour-log';
     const first = NAV.find((n) => VIEWS[n.id] && roleAllowed(n.id, role));
     return first ? first.id : 'dashboard';
@@ -625,9 +631,10 @@
 
   function navHtml() {
     const role = state.session ? state.session.role : null;
+    const current = String(state.route || '').split('/')[0];
     return NAV.filter((n) => !n.hidden && roleAllowed(n.id, role)).map((n) => `
-      <button class="nav-link ${state.route === n.id ? 'active' : ''}" data-action="nav" data-route="${n.id}">
-        <span class="ic tnum" style="font-size:.62rem;font-weight:800;">${n.mono}</span>${esc(n.label)}
+      <button class="nav-link ${current === n.id || (current === 'driver-review' && n.id === 'applications') ? 'active' : ''}" data-action="nav" data-route="${n.id}">
+        <span class="ic tnum" style="font-size:.62rem;font-weight:800;">${n.mono}</span>${esc(n.id === 'onboarding' && driverCanWork() ? 'My Profile & Documents' : n.label)}
       </button>
     `).join('');
   }
@@ -635,7 +642,7 @@
   function renderSidebar() {
     const sb = document.getElementById('sidebar');
     sb.innerHTML = `
-      <div class="brand"><div class="brand-mark">UM</div><div class="brand-text">${esc(state.settings.businessName || 'UMA Management')}<small>Operations</small></div></div>
+      <div class="brand"><div class="brand-mark">UM</div><div class="brand-text">${esc(state.settings.businessName || 'UMA Management')}<small>Operations</small></div>${state.session ? bellButton('bell-side') : ''}</div>
       ${navHtml()}
       ${state.session ? `<button class="nav-link nav-ai" data-action="ai-help-open"><span class="ic" aria-hidden="true">✦</span>Ask AI</button>` : ''}
       <div id="staffbox">
@@ -651,6 +658,8 @@
     `;
     const mn = document.getElementById('mobilenav');
     mn.innerHTML = sb.innerHTML;
+    const slot = document.getElementById('topbar-actions');
+    if (slot) slot.innerHTML = state.session ? bellButton('bell-top') : '';
   }
 
   function setRoute(route) {
@@ -1342,9 +1351,10 @@
         <td class="tnum">${recCount}</td>
         <td>${c.active !== false ? '<span class="pill pill-paid">Active</span>' : '<span class="pill pill-cancelled">Inactive</span>'}</td>
         <td style="white-space:nowrap;">
-          <button class="btn btn-sm" data-action="company-edit" data-id="${c.id}">Edit</button>
-          ${type === 'labour' ? `<button class="btn btn-sm" data-action="company-manage-rates" data-id="${c.id}">Rate cards</button>` : ''}
-          ${c.active !== false
+          ${state.session.role === 'subadmin' ? (hasPerm('companies.edit') ? `<button class="btn btn-sm" data-action="company-edit-contact" data-id="${c.id}">Edit details</button>` : '') : `<button class="btn btn-sm" data-action="company-edit" data-id="${c.id}">Edit</button>`}
+          ${type !== 'labour' ? `<button class="btn btn-sm" data-action="company-registration-link" data-id="${c.id}" title="${c.registrationOpen ? 'Open for driver registration' : 'Link-only registration'}">Driver sign-up link${c.registrationOpen ? ' ●' : ''}</button>` : ''}
+          ${type === 'labour' && state.session.role !== 'subadmin' ? `<button class="btn btn-sm" data-action="company-manage-rates" data-id="${c.id}">Rate cards</button>` : ''}
+          ${state.session.role === 'subadmin' ? '' : c.active !== false
             ? `<button class="btn btn-sm btn-danger" data-action="company-deactivate" data-id="${c.id}">Deactivate</button>`
             : `<button class="btn btn-sm" data-action="company-reactivate" data-id="${c.id}">Reactivate</button>`}
         </td>
@@ -1354,7 +1364,7 @@
     return `
       <div class="view-header">
         <div><h1>Companies</h1><div class="sub">${state.companies.length} total — a Delivery Contract company pays drivers by block/parcel, a Labour company pays by the hour</div></div>
-        <button class="btn btn-primary" data-action="company-add">+ Add company</button>
+        ${state.session.role === 'subadmin' ? '' : '<button class="btn btn-primary" data-action="company-add">+ Add company</button>'}
       </div>
       <div class="toolbar">
         <button class="btn btn-sm ${companiesUi.tab === 'active' ? 'btn-primary' : ''}" data-action="company-tab" data-tab="active">Active</button>
@@ -1435,6 +1445,7 @@
           </select>
         </div>
         <div id="companyDeliveryFields" style="${type === 'labour' ? 'display:none;' : ''}">
+          <label class="check-row" style="margin:0 0 12px;"><input type="checkbox" name="registrationOpen" value="1" ${isEdit && company.registrationOpen ? 'checked' : ''}> Drivers can find this company on the public registration page</label>
           <div class="field" style="margin-bottom:12px;">
             <label class="field-label">Rate type</label>
             <select name="rateType" data-onchange="company-rate-type-change">${RATE_TYPES.map((r) => `<option value="${r.value}" ${r.value === rateType ? 'selected' : ''}>${r.label}</option>`).join('')}</select>
@@ -2095,6 +2106,10 @@
         </div>
         <label class="auth-check"><input type="checkbox" id="auth-recovery-saved"> I've saved my recovery codes</label>
         <button type="button" class="btn btn-primary auth-submit" data-action="auth-recovery-done">Continue to ${esc(state.settings.businessName || 'UMA Management')}</button>`);
+    } else if (s === 'register') {
+      html = registerHtml(busy);
+    } else if (s === 'verify') {
+      html = verifyHtml(busy);
     } else if (s === 'forgot') {
       html = authShell('Reset your password', 'Enter the mobile number, email or username for your account. If it has an email address, we\u2019ll send a 6-digit code.', `
         <form data-onsubmit="auth-forgot" novalidate>
@@ -2132,9 +2147,6 @@
     if (first && !gateUi.busy) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
   }
 
-  // Driver self-registration (replaced by the onboarding portal module).
-  function startRegistration() { gateReset('login', { message: 'Driver registration is not open yet.' }); renderGate(); }
-
   async function startTotpSetup() {
     gateUi.stage = 'setup-totp'; gateUi.totpSecret = ''; gateUi.otpauth = '';
     renderGate();
@@ -2159,6 +2171,7 @@
     const d = r.data || {};
     if (!r.ok) return authFailed(r);
     if (d.choose) { gateUi.stage = 'choose'; gateUi.choose = d.choose; return renderGate(); }
+    if (d.verify) { gateUi.stage = 'verify'; gateUi.ticket = d.ticket; gateUi.verifyEmail = d.email || ''; gateUi.secret = ''; return renderGate(); }
     if (d.mfa) { gateUi.stage = 'mfa'; gateUi.ticket = d.ticket; gateUi.name = d.name || ''; gateUi.secret = ''; return renderGate(); }
     if (d.setup) {
       gateUi.ticket = d.ticket; gateUi.needs = d.needs || []; gateUi.name = d.name || gateUi.name; gateUi.secret = '';
@@ -2222,6 +2235,600 @@
       document.body.appendChild(div);
     }
   }
+
+  // =================================================================
+  // Driver registration, onboarding, document review, notifications
+  // =================================================================
+  const STATUS_LABELS = {
+    registration_started: 'Registration Started', documents_pending: 'Documents Pending', registration_submitted: 'Registration Submitted',
+    under_review: 'Under Review', info_required: 'Additional Information Required', rejected: 'Rejected', approved: 'Approved',
+    suspended: 'Suspended', compliance_overdue: 'Expired / Compliance Overdue',
+  };
+  const statusText = (s) => STATUS_LABELS[s] || s || '';
+  const statusPill = (s) => `<span class="st-pill st-${esc(s || 'approved')}">${esc(statusText(s || 'approved'))}</span>`;
+  const WORKING = ['approved', 'compliance_overdue'];
+  const STATE_CODES = ['NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT'];
+  const VEHICLE_TYPES = ['Car', 'Van', 'Ute', 'Truck', 'Motorbike', 'Bicycle', 'Other'];
+
+  // ---- Registration (sign-in screen) ---------------------------------------------
+  async function startRegistration() {
+    const code = (location.hash.match(/^#register=([A-Za-z0-9]+)/) || [])[1] || '';
+    gateReset('register', { message: '' });
+    gateUi.reg = { loading: true, code };
+    renderGate();
+    try {
+      const r = await fetch('/api/register/options' + (code ? `?code=${encodeURIComponent(code)}` : ''));
+      gateUi.reg = Object.assign(await r.json(), { code });
+    } catch (e) { gateUi.reg = { open: false, companies: [], code }; }
+    renderGate();
+  }
+  function registerHtml(busy) {
+    const reg = gateUi.reg || {};
+    if (reg.loading) return authShell('Driver registration', 'Loading…', '');
+    if (!reg.open || !(reg.companies || []).length) {
+      return authShell('Driver registration', 'Registration isn\u2019t open right now. If a company sent you a registration link, open that link instead.', `<button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`);
+    }
+    const one = reg.companies.length === 1;
+    return authShell('Register as a driver', `Create your account, then complete your profile and upload your documents. ${one ? `You\u2019re joining <strong>${esc(reg.companies[0].name)}</strong>.` : ''}`, `
+      <form data-onsubmit="auth-register" novalidate>
+        ${one ? `<input type="hidden" name="companyId" value="${esc(reg.companies[0].id)}">` : gateField('rg-company', 'Company you\u2019re driving for', `<select id="rg-company" name="companyId" required><option value="">Choose…</option>${reg.companies.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>`)}
+        ${gateField('rg-name', 'Full name', '<input id="rg-name" name="name" autocomplete="name" required>')}
+        ${gateField('rg-email', 'Email', '<input id="rg-email" name="email" type="email" autocomplete="email" required>', 'We\u2019ll send a code to check it\u2019s yours.')}
+        ${gateField('rg-mobile', 'Mobile number', '<input id="rg-mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required>')}
+        ${gateField('rg-pw', 'Password', secretInput('rg-pw', 'password', 'new-password'))}
+        ${gateField('rg-pw2', 'Confirm password', secretInput('rg-pw2', 'confirm', 'new-password'))}
+        ${passwordRules('rg')}
+        <label class="auth-check"><input type="checkbox" name="consent" value="1"> I agree to my details and documents being securely stored and checked for driver onboarding.</label>
+        <button class="btn btn-primary auth-submit" type="submit" ${busy}>Create account</button>
+      </form>
+      <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Already registered? Sign in</button>`, { step: 'Step 1 of 2 · Account' });
+  }
+  function verifyHtml(busy) {
+    return authShell('Check your email', `We sent a 6-digit code to <strong>${esc(gateUi.verifyEmail || 'your email')}</strong>. Enter it to confirm your account.`, `
+      <form data-onsubmit="auth-verify" novalidate>
+        ${gateField('vf-code', '6-digit code', '<input id="vf-code" name="code" class="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>')}
+        <button class="btn btn-primary auth-submit" type="submit" ${busy}>Confirm and continue</button>
+      </form>
+      <button type="button" class="btn btn-ghost auth-link" data-action="auth-resend">Send a new code</button>
+      <p class="auth-hint">Can\u2019t see it? Check your junk or spam folder.</p>`, { step: 'Step 2 of 2 · Confirm email' });
+  }
+
+  // ---- Driver's own onboarding / profile page ---------------------------------------------
+  const onbUi = { step: '', busy: false };
+  async function loadOnboarding() {
+    if (!state.session || state.session.role !== 'driver') return null;
+    try {
+      const r = await fetch('/api/onboarding/me');
+      if (r.ok) state.onb = await r.json();
+    } catch (e) {}
+    return state.onb;
+  }
+  function onbStatus() { return state.onb ? state.onb.status : 'approved'; }
+  function driverCanWork() { return !state.session || state.session.role !== 'driver' || !state.onb || WORKING.includes(state.onb.status); }
+
+  const ONB_STEPS = [
+    ['personal', 'Personal details'], ['contact', 'Contact & address'], ['vehicle', 'Vehicle'], ['emergency', 'Emergency contact'], ['documents', 'Documents'], ['review', 'Review & submit'],
+  ];
+  function stepDone(key, r) {
+    if (['personal', 'contact', 'vehicle', 'emergency'].includes(key)) return !r.profileMissing[key];
+    if (key === 'documents') return !r.docsMissing.length && !r.docsRejected.length && !r.docsExpired.length;
+    return false;
+  }
+  function statusBanner(p) {
+    const s = p.status, d = p.driver || {};
+    const map = {
+      registration_started: ['info', 'Let\u2019s get you set up', 'Complete each section below, upload your documents, then submit your application.'],
+      documents_pending: ['info', 'Almost there', 'Your details are done. Upload the documents still needed, then submit.'],
+      registration_submitted: ['info', 'Application submitted', 'Thanks — your application is waiting for review. We\u2019ll let you know as soon as it\u2019s checked.'],
+      under_review: ['info', 'Being reviewed', 'Your application is being checked now. You\u2019ll get a notification with the result.'],
+      info_required: ['warn', 'More information needed', (d.infoRequest && d.infoRequest.message) || 'Please check the notes below, update your application and submit it again.'],
+      rejected: ['bad', 'Application not approved', d.statusReason || 'Your application was not approved.'],
+      approved: ['ok', 'You\u2019re approved', 'Keep your details and documents up to date. We\u2019ll remind you before anything expires.'],
+      suspended: ['bad', 'Account suspended', d.statusReason || 'Your driver account is suspended. Contact your company for details.'],
+      compliance_overdue: ['bad', 'A document has expired', 'Upload the current version of the highlighted document so you can keep working.'],
+    };
+    const [tone, title, text] = map[s] || ['info', statusText(s), ''];
+    return `<div class="banner banner-${tone}" role="status"><strong>${esc(title)}</strong><span>${esc(text)}</span></div>`;
+  }
+  function field(label, input, hint) { return `<div class="field"><label class="field-label">${esc(label)}</label>${input}${hint ? `<p class="helptext">${hint}</p>` : ''}</div>`; }
+  function opt(list, value, blank) { return (blank ? `<option value="">${esc(blank)}</option>` : '') + list.map((v) => `<option ${String(value || '') === v ? 'selected' : ''}>${esc(v)}</option>`).join(''); }
+
+  function onbSectionForm(key, d, locked) {
+    const dis = locked ? 'disabled' : '';
+    const a = d.address || {}, v = d.vehicle || {}, e = d.emergencyContact || {};
+    const body = {
+      personal: `<div class="form-grid">
+          ${field('First name', `<input name="firstName" value="${esc(d.firstName || '')}" autocomplete="given-name" ${dis}>`)}
+          ${field('Last name', `<input name="lastName" value="${esc(d.lastName || '')}" autocomplete="family-name" ${dis}>`)}
+          ${field('Date of birth', `<input name="dateOfBirth" type="date" value="${esc(d.dateOfBirth || '')}" autocomplete="bday" ${dis}>`)}
+          ${field('Driver\u2019s licence number', `<input name="licenceNumber" value="${esc(d.licenceNumber || '')}" autocomplete="off" ${dis}>`)}
+          ${field('Licence state', `<select name="licenceState" ${dis}>${opt(STATE_CODES, d.licenceState, 'Choose…')}</select>`)}
+          ${field('ABN (if you have one)', `<input name="abn" value="${esc(d.abn || '')}" inputmode="numeric" ${dis}>`)}
+        </div>`,
+      contact: `<div class="form-grid">
+          ${field('Mobile', `<input name="mobile" type="tel" value="${esc(d.mobile || '')}" autocomplete="tel" ${dis}>`)}
+          ${field('Email', `<input name="email" type="email" value="${esc(d.email || '')}" autocomplete="email" ${dis}>`)}
+        </div>
+        <div class="form-grid">
+          ${field('Street address', `<input name="line1" value="${esc(a.line1 || '')}" autocomplete="address-line1" ${dis}>`)}
+          ${field('Unit / building (optional)', `<input name="line2" value="${esc(a.line2 || '')}" autocomplete="address-line2" ${dis}>`)}
+          ${field('Suburb', `<input name="suburb" value="${esc(a.suburb || '')}" autocomplete="address-level2" ${dis}>`)}
+          ${field('State', `<select name="state" ${dis}>${opt(STATE_CODES, a.state, 'Choose…')}</select>`)}
+          ${field('Postcode', `<input name="postcode" value="${esc(a.postcode || '')}" inputmode="numeric" maxlength="4" autocomplete="postal-code" ${dis}>`)}
+        </div>`,
+      vehicle: `<div class="form-grid">
+          ${field('Vehicle type', `<select name="type" ${dis}>${opt(VEHICLE_TYPES, v.type, 'Choose…')}</select>`)}
+          ${field('Registration number', `<input name="rego" value="${esc(v.rego || '')}" autocomplete="off" ${dis}>`)}
+          ${field('Registration state', `<select name="regoState" ${dis}>${opt(STATE_CODES, v.regoState, 'Choose…')}</select>`)}
+          ${field('Make', `<input name="make" value="${esc(v.make || '')}" placeholder="e.g. Toyota" ${dis}>`)}
+          ${field('Model', `<input name="model" value="${esc(v.model || '')}" placeholder="e.g. HiAce" ${dis}>`)}
+          ${field('Year', `<input name="year" value="${esc(v.year || '')}" inputmode="numeric" maxlength="4" ${dis}>`)}
+          ${field('Colour', `<input name="colour" value="${esc(v.colour || '')}" ${dis}>`)}
+        </div>`,
+      emergency: `<div class="form-grid">
+          ${field('Contact name', `<input name="name" value="${esc(e.name || '')}" ${dis}>`)}
+          ${field('Relationship', `<input name="relationship" value="${esc(e.relationship || '')}" placeholder="e.g. Partner, parent" ${dis}>`)}
+          ${field('Phone', `<input name="phone" type="tel" value="${esc(e.phone || '')}" ${dis}>`)}
+        </div>`,
+    }[key];
+    return `<form data-onsubmit="onb-save" data-section="${key}" class="onb-form">${body}
+      ${locked ? '' : `<div class="form-actions"><button class="btn btn-primary" type="submit">Save and continue</button></div>`}</form>`;
+  }
+
+  function docExpiryText(doc) {
+    if (!doc.expiryDate) return 'No expiry date';
+    if (doc.daysToExpiry < 0) return `<span class="txt-bad">Expired ${esc(fmtDateHuman(doc.expiryDate))}</span>`;
+    if (doc.daysToExpiry <= 30) return `<span class="txt-warn">Expires ${esc(fmtDateHuman(doc.expiryDate))} (${doc.daysToExpiry} day${doc.daysToExpiry === 1 ? '' : 's'})</span>`;
+    return `Expires ${esc(fmtDateHuman(doc.expiryDate))}`;
+  }
+  const DOC_STATUS = { pending: 'Waiting for review', approved: 'Approved', rejected: 'Needs replacing', expired: 'Expired', replaced: 'Replaced' };
+  function docBadge(doc) {
+    const s = doc.expired && doc.status === 'approved' ? 'expired' : doc.status;
+    return `<span class="doc-badge doc-${esc(s)}">${esc(DOC_STATUS[s] || s)}</span>`;
+  }
+
+  function onbDocumentsHtml(p, locked, forReviewer) {
+    const docs = p.documents || [];
+    return `<div class="doc-list">${p.documentTypes.map((t) => {
+      const mine = docs.filter((d) => d.type === t.key && d.status !== 'replaced');
+      const latest = mine[0];
+      const older = mine.slice(1);
+      return `<div class="doc-row ${latest ? '' : 'doc-missing'}">
+        <div class="doc-main">
+          <div class="doc-title">${esc(t.label)} ${t.required ? '<span class="req">Required</span>' : '<span class="muted">Optional</span>'}</div>
+          ${t.help ? `<div class="helptext">${esc(t.help)}</div>` : ''}
+          ${latest ? `<div class="doc-current">${docBadge(latest)} <span>${docExpiryText(latest)}</span> · <a href="/api/documents/${esc(latest.id)}/file" target="_blank" rel="noopener">View ${latest.mime === 'application/pdf' ? 'PDF' : 'photo'}</a> <span class="muted">· uploaded ${esc(fmtWhen(latest.uploadedAt))}</span></div>
+            ${latest.status === 'rejected' && latest.rejectionReason ? `<div class="doc-reason">Reason: ${esc(latest.rejectionReason)}</div>` : ''}
+            ${forReviewer && latest.status === 'pending' ? `<div class="doc-review-actions"><button class="btn btn-sm btn-primary" data-action="doc-approve" data-id="${esc(latest.id)}">Approve</button><button class="btn btn-sm btn-danger" data-action="doc-reject" data-id="${esc(latest.id)}">Reject</button></div>` : ''}
+            ${forReviewer && latest.status === 'approved' && hasReviewPerm('documents.review') ? `<div class="doc-review-actions"><button class="btn btn-sm" data-action="doc-reject" data-id="${esc(latest.id)}">Reject this document</button></div>` : ''}
+            ${older.filter((o) => o.status === 'approved' && !o.expired).map((o) => `<div class="helptext">Still valid until the new one is approved: approved document ${docExpiryText(o)} · <a href="/api/documents/${esc(o.id)}/file" target="_blank" rel="noopener">view</a></div>`).join('')}`
+            : '<div class="doc-current"><span class="doc-badge doc-missing">Not uploaded</span></div>'}
+        </div>
+        ${locked ? '' : `<div class="doc-upload">
+          <form data-onsubmit="doc-upload" data-type="${esc(t.key)}" data-driver="${forReviewer ? esc(p.driver.id) : ''}" class="doc-upload-form">
+            ${t.expiry !== 'none' ? `<label class="mini-label">Expiry date${t.expiry === 'required' ? '' : ' (if any)'}<input type="date" name="expiry" min="${esc(p.today)}" ${t.expiry === 'required' ? 'required' : ''}></label>` : ''}
+            <label class="btn btn-sm file-btn">${latest ? 'Upload new' : 'Choose file'}<input type="file" name="file" accept="application/pdf,image/*" data-onchange="doc-file-picked" hidden></label>
+            <span class="file-name muted"></span>
+            <button class="btn btn-sm btn-primary" type="submit">Upload</button>
+          </form>
+          ${!forReviewer && latest && latest.status === 'pending' ? `<button class="link-btn" data-action="doc-delete" data-id="${esc(latest.id)}">Remove</button>` : ''}
+        </div>`}
+      </div>`;
+    }).join('')}</div>
+    <p class="helptext">PDFs or photos up to 10 MB. Photos are resized automatically. Make sure every corner and all the writing can be read.</p>`;
+  }
+
+  function historyHtml(list) {
+    if (!list || !list.length) return '<p class="helptext">Nothing yet.</p>';
+    return `<ol class="timeline">${list.slice(0, 40).map((h) => `<li><span class="tl-when">${esc(fmtWhen(h.at))}</span><span class="tl-what">${esc(h.summary)}</span>${h.byName && h.byName !== 'System' ? `<span class="tl-who">${esc(h.byName)}</span>` : ''}</li>`).join('')}</ol>`;
+  }
+
+  function viewOnboarding() {
+    const p = state.onb;
+    if (!p) { loadOnboarding().then(() => { if (state.route === 'onboarding') renderView(); }); return '<div class="card"><p class="helptext">Loading your application…</p></div>'; }
+    const r = p.readiness, s = p.status;
+    const editableApp = ['registration_started', 'documents_pending', 'info_required'].includes(s);
+    const approvedLike = ['approved', 'compliance_overdue', 'suspended'].includes(s);
+    const lockedProfile = !(editableApp || approvedLike);
+    const lockedDocs = !(editableApp || approvedLike) || s === 'rejected';
+    if (!onbUi.step) onbUi.step = approvedLike ? 'documents' : (ONB_STEPS.find(([k]) => !stepDone(k, r)) || ONB_STEPS[5])[0];
+    const steps = ONB_STEPS.filter(([k]) => !(approvedLike && k === 'review'));
+    const stepper = `<nav class="stepper" aria-label="Application steps">${steps.map(([k, label], i) => `
+      <button class="step ${onbUi.step === k ? 'active' : ''} ${stepDone(k, r) ? 'done' : ''}" data-action="onb-step" data-step="${k}">
+        <span class="step-num">${stepDone(k, r) ? '✓' : i + 1}</span><span class="step-label">${esc(label)}</span></button>`).join('')}</nav>`;
+    let section = '';
+    const cur = onbUi.step;
+    if (['personal', 'contact', 'vehicle', 'emergency'].includes(cur)) {
+      const missing = r.profileMissing[cur];
+      section = `<div class="card"><h2 class="card-title">${esc((ONB_STEPS.find(([k]) => k === cur) || [])[1])}</h2>${missing && !lockedProfile ? '<p class="helptext">Fill in every field to finish this section.</p>' : ''}${onbSectionForm(cur, p.driver, lockedProfile)}</div>`;
+    } else if (cur === 'documents') {
+      section = `<div class="card"><h2 class="card-title">Documents</h2>${onbDocumentsHtml(p, lockedDocs, false)}</div>`;
+    } else {
+      const issues = [];
+      Object.keys(r.profileMissing).forEach((k) => issues.push(`Finish <strong>${esc((ONB_STEPS.find(([x]) => x === k) || [])[1])}</strong>`));
+      r.docsMissing.forEach((k) => issues.push(`Upload your <strong>${esc((p.documentTypes.find((t) => t.key === k) || {}).label || k)}</strong>`));
+      r.docsRejected.forEach((k) => issues.push(`Replace your <strong>${esc((p.documentTypes.find((t) => t.key === k) || {}).label || k)}</strong> (rejected)`));
+      r.docsExpired.forEach((k) => issues.push(`Replace your <strong>${esc((p.documentTypes.find((t) => t.key === k) || {}).label || k)}</strong> (expired)`));
+      section = `<div class="card"><h2 class="card-title">Review &amp; submit</h2>
+        ${issues.length ? `<p>Before you can submit:</p><ul class="todo">${issues.map((i) => `<li>${i}</li>`).join('')}</ul>` : '<p>Everything is filled in. Check your details, then submit your application for review.</p>'}
+        ${editableApp ? `<button class="btn btn-primary" data-action="onb-submit" ${issues.length ? 'disabled' : ''}>Submit application</button>` : `<p class="helptext">Current status: ${statusPill(s)}</p>`}
+      </div>`;
+    }
+    return `
+      <div class="view-header"><div><h1>${approvedLike ? 'My Profile & Documents' : 'Driver Application'}</h1><div class="sub">${esc((p.companies || []).map((c) => c.name).join(', '))}</div></div><div>${statusPill(s)}</div></div>
+      ${statusBanner(p)}
+      ${!approvedLike ? `<div class="progress-wrap"><div class="progress-label"><span>Application progress</span><strong>${r.percent}%</strong></div><div class="progress" role="progressbar" aria-valuenow="${r.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${r.percent}%"></span></div></div>` : ''}
+      <div class="onb-layout">
+        <div>${stepper}</div>
+        <div class="onb-main">${section}
+          <div class="card"><h3>History</h3>${historyHtml(p.history)}</div>
+        </div>
+      </div>`;
+  }
+
+  // ---- Reviewers: applications, driver review, documents -----------------------------------
+  const appsUi = { loaded: false, loading: false, drivers: [], tab: 'review', q: '', company: '' };
+  function hasReviewPerm(p) {
+    const s = state.session;
+    if (!s) return false;
+    if (s.role === 'admin' || s.role === 'manager') return true;
+    return s.role === 'subadmin' && Array.isArray(s.permissions) && s.permissions.includes(p);
+  }
+  async function loadApplications(force) {
+    if (appsUi.loading || (appsUi.loaded && !force)) return;
+    appsUi.loading = true;
+    try { const r = await fetch('/api/onboarding/applications'); const b = await r.json(); if (!r.ok) throw new Error(b.error); appsUi.drivers = b.drivers; appsUi.loaded = true; }
+    catch (e) { toast(e.message || 'Could not load applications.', 'err'); }
+    finally { appsUi.loading = false; }
+    if (['applications', 'dashboard'].includes(state.route)) renderView();
+  }
+  const APP_TABS = [
+    ['review', 'Needs review', ['registration_submitted', 'under_review']],
+    ['info', 'Info requested', ['info_required']],
+    ['progress', 'In progress', ['registration_started', 'documents_pending']],
+    ['approved', 'Approved', ['approved']],
+    ['overdue', 'Compliance overdue', ['compliance_overdue']],
+    ['suspended', 'Suspended', ['suspended']],
+    ['rejected', 'Rejected', ['rejected']],
+    ['all', 'All drivers', null],
+  ];
+  function viewApplications() {
+    if (!appsUi.loaded) { loadApplications(); return '<div class="view-header"><div><h1>Driver Onboarding</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>'; }
+    const q = appsUi.q.trim().toLowerCase();
+    const counts = {};
+    APP_TABS.forEach(([id, , st]) => { counts[id] = appsUi.drivers.filter((d) => !st || st.includes(d.status)).length; });
+    const tab = APP_TABS.find((t) => t[0] === appsUi.tab) || APP_TABS[0];
+    const rows = appsUi.drivers.filter((d) => (!tab[2] || tab[2].includes(d.status)) && (!appsUi.company || d.companyIds.includes(appsUi.company)) && (!q || `${d.name} ${d.email} ${d.mobile} ${d.vehicle}`.toLowerCase().includes(q)))
+      .sort((a, b) => String(a.submittedAt || a.registeredAt).localeCompare(String(b.submittedAt || b.registeredAt)));
+    const companies = state.companies.filter((c) => (c.type || 'delivery') !== 'labour');
+    return `
+      <div class="view-header"><div><h1>Driver Onboarding</h1><div class="sub">Applications, approvals and driver compliance</div></div>
+        <div class="view-actions"><button class="btn" data-action="nav" data-route="documents">All documents</button></div></div>
+      <div class="tabs" role="tablist">${APP_TABS.map(([id, label]) => `<button class="tab ${appsUi.tab === id ? 'active' : ''}" data-action="apps-tab" data-tab="${id}">${label} <span class="tab-count">${counts[id]}</span></button>`).join('')}</div>
+      <div class="toolbar">
+        <input type="search" class="search" placeholder="Search name, email, mobile or rego" value="${esc(appsUi.q)}" data-onchange="apps-search" aria-label="Search drivers">
+        ${companies.length > 1 ? `<select data-onchange="apps-company" aria-label="Company"><option value="">All companies</option>${companies.map((c) => `<option value="${esc(c.id)}" ${appsUi.company === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
+      </div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Driver</th><th>Company</th><th>Status</th><th>Progress</th><th>Documents</th><th>Next expiry</th><th>Submitted</th><th></th></tr></thead><tbody>
+      ${rows.length ? rows.map((d) => `<tr>
+        <td><div class="cell-title">${esc(d.name)}</div><div class="cell-sub">${esc([d.email, d.mobile].filter(Boolean).join(' · '))}${d.vehicle ? `<br>${esc(d.vehicle)}` : ''}</div></td>
+        <td class="cell-wrap">${esc(d.companyNames.join(', ') || '—')}</td>
+        <td>${statusPill(d.status)}</td>
+        <td><div class="mini-progress"><span style="width:${d.percent}%"></span></div><span class="muted">${d.percent}%</span></td>
+        <td class="cell-wrap">${[d.docsPending ? `<span class="txt-info">${d.docsPending} to review</span>` : '', d.docsMissing ? `${d.docsMissing} missing` : '', d.docsRejected ? `<span class="txt-bad">${d.docsRejected} rejected</span>` : '', d.docsExpired ? `<span class="txt-bad">${d.docsExpired} expired</span>` : ''].filter(Boolean).join(' · ') || '<span class="txt-ok">Complete</span>'}</td>
+        <td class="nowrap">${d.nextExpiry ? esc(fmtDateHuman(d.nextExpiry)) : '—'}</td>
+        <td class="nowrap">${d.submittedAt ? esc(fmtWhen(d.submittedAt)) : '—'}</td>
+        <td class="cell-actions"><button class="btn btn-sm" data-action="nav" data-route="driver-review/${esc(d.id)}">Open</button></td></tr>`).join('') : '<tr><td colspan="8"><div class="empty-state">No drivers here.</div></td></tr>'}
+      </tbody></table></div>`;
+  }
+
+  const reviewUi = { id: '', packet: null, loading: false };
+  async function loadReview(id) {
+    reviewUi.loading = true; reviewUi.id = id;
+    try { const r = await fetch('/api/onboarding/driver/' + encodeURIComponent(id)); const b = await r.json(); if (!r.ok) throw new Error(b.error); reviewUi.packet = b; }
+    catch (e) { toast(e.message || 'Could not load this driver.', 'err'); reviewUi.packet = null; }
+    finally { reviewUi.loading = false; }
+    if (String(state.route).startsWith('driver-review')) renderView();
+  }
+  function viewDriverReview() {
+    const id = String(state.route).split('/')[1] || '';
+    if (!id) return viewApplications();
+    if (reviewUi.id !== id || (!reviewUi.packet && !reviewUi.loading)) { if (!reviewUi.loading) loadReview(id); return '<div class="card"><p class="helptext">Loading driver…</p></div>'; }
+    const p = reviewUi.packet;
+    if (!p) return '<div class="card"><p>Driver not found.</p></div>';
+    const d = p.driver, s = p.status, r = p.readiness;
+    const a = d.address || {}, v = d.vehicle || {}, e = d.emergencyContact || {};
+    const can = (perm) => hasReviewPerm(perm);
+    const btn = (action, label, cls, perm, from) => (can(perm) && from.includes(s) ? `<button class="btn ${cls}" data-action="drv-action" data-act="${action}">${label}</button>` : '');
+    const actions = [
+      btn('start_review', 'Start review', '', 'onboarding.review', ['registration_submitted']),
+      btn('approve', 'Approve driver', 'btn-primary', 'onboarding.approve', ['registration_submitted', 'under_review', 'info_required', 'compliance_overdue', 'rejected']),
+      btn('request_info', 'Ask for more information', '', 'onboarding.review', ['registration_submitted', 'under_review', 'approved', 'compliance_overdue']),
+      btn('reject', 'Reject', 'btn-danger', 'onboarding.approve', ['registration_submitted', 'under_review', 'info_required', 'documents_pending', 'registration_started']),
+      btn('suspend', 'Suspend', 'btn-danger', 'onboarding.approve', ['approved', 'compliance_overdue']),
+      btn('reinstate', 'Reinstate', 'btn-primary', 'onboarding.approve', ['suspended']),
+    ].join('');
+    const kv = (rows) => `<dl class="kv">${rows.filter((x) => x[1]).map(([k, val]) => `<dt>${esc(k)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>`;
+    return `
+      <div class="view-header"><div><div class="crumbs"><button class="link-btn" data-action="nav" data-route="applications">Driver Onboarding</button> /</div><h1>${esc(d.name || 'Driver')}</h1><div class="sub">${esc((p.companies || []).map((c) => c.name).join(', '))}${d.selfRegistered ? ' · registered online' : ''}</div></div><div>${statusPill(s)}</div></div>
+      ${s === 'info_required' && d.infoRequest ? `<div class="banner banner-warn"><strong>Waiting for the driver</strong><span>${esc(d.infoRequest.message)} — asked by ${esc(d.infoRequest.by)} ${esc(fmtWhen(d.infoRequest.at))}</span></div>` : ''}
+      ${['rejected', 'suspended'].includes(s) && d.statusReason ? `<div class="banner banner-bad"><strong>${esc(statusText(s))}</strong><span>${esc(d.statusReason)}</span></div>` : ''}
+      ${actions ? `<div class="action-bar">${actions}${s !== 'approved' && !r.allRequiredApproved && can('onboarding.approve') ? '<span class="helptext">Approve every required document to approve the driver.</span>' : ''}</div>` : ''}
+      <div class="grid-2">
+        <div class="card"><h3>Personal</h3>${kv([['Name', `${d.firstName || ''} ${d.lastName || ''}`.trim() || d.name], ['Date of birth', d.dateOfBirth ? fmtDateHuman(d.dateOfBirth) : ''], ['Licence', [d.licenceNumber, d.licenceState].filter(Boolean).join(' · ')], ['ABN', d.abn]])}${r.profileMissing.personal ? '<p class="txt-warn">Not finished</p>' : ''}</div>
+        <div class="card"><h3>Contact</h3>${kv([['Mobile', d.mobile], ['Email', d.email], ['Address', [a.line1, a.line2, a.suburb, a.state, a.postcode].filter(Boolean).join(', ')]])}${r.profileMissing.contact ? '<p class="txt-warn">Not finished</p>' : ''}</div>
+        <div class="card"><h3>Vehicle</h3>${kv([['Type', v.type], ['Registration', [v.rego, v.regoState].filter(Boolean).join(' · ')], ['Make & model', [v.make, v.model].filter(Boolean).join(' ')], ['Year', v.year], ['Colour', v.colour]])}${r.profileMissing.vehicle ? '<p class="txt-warn">Not finished</p>' : ''}</div>
+        <div class="card"><h3>Emergency contact</h3>${kv([['Name', e.name], ['Relationship', e.relationship], ['Phone', e.phone]])}${r.profileMissing.emergency ? '<p class="txt-warn">Not finished</p>' : ''}</div>
+      </div>
+      <div class="card" style="margin-top:16px;"><h3>Documents</h3>${onbDocumentsHtml(p, !(can('drivers.manage') || can('documents.review')), can('documents.review'))}</div>
+      <div class="card" style="margin-top:16px;"><h3>History</h3>${historyHtml(p.history)}</div>`;
+  }
+
+  const docsUi = { loaded: false, loading: false, docs: [], status: 'attention', type: '', company: '', expiry: '', q: '', sort: 'expiry' };
+  async function loadDocuments(force) {
+    if (docsUi.loading || (docsUi.loaded && !force)) return;
+    docsUi.loading = true;
+    try { const r = await fetch('/api/documents'); const b = await r.json(); if (!r.ok) throw new Error(b.error); docsUi.docs = b.documents; docsUi.loaded = true; }
+    catch (e) { toast(e.message || 'Could not load documents.', 'err'); }
+    finally { docsUi.loading = false; }
+    if (state.route === 'documents') renderView();
+  }
+  function viewDocuments() {
+    if (!docsUi.loaded) { loadDocuments(); return '<div class="view-header"><div><h1>Documents</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>'; }
+    const q = docsUi.q.trim().toLowerCase();
+    const types = [...new Map(docsUi.docs.map((d) => [d.type, d.label])).entries()];
+    const inStatus = (d) => {
+      if (docsUi.status === 'attention') return d.status === 'pending' || d.expired || (d.daysToExpiry !== null && d.daysToExpiry <= 30 && d.status === 'approved') || d.status === 'rejected';
+      if (docsUi.status === 'expired') return d.expired;
+      if (!docsUi.status) return true;
+      return d.status === docsUi.status && !(docsUi.status === 'approved' && d.expired);
+    };
+    const inExpiry = (d) => !docsUi.expiry || (d.daysToExpiry !== null && d.daysToExpiry >= 0 && d.daysToExpiry <= Number(docsUi.expiry));
+    let rows = docsUi.docs.filter((d) => inStatus(d) && inExpiry(d) && (!docsUi.type || d.type === docsUi.type) && (!docsUi.company || (d.companyIds || []).includes(docsUi.company)) && (!q || `${d.driverName} ${d.label} ${d.fileName}`.toLowerCase().includes(q)));
+    rows = rows.sort((a, b) => docsUi.sort === 'driver' ? a.driverName.localeCompare(b.driverName) : docsUi.sort === 'uploaded' ? String(b.uploadedAt).localeCompare(String(a.uploadedAt)) : (a.daysToExpiry === null ? 1e9 : a.daysToExpiry) - (b.daysToExpiry === null ? 1e9 : b.daysToExpiry));
+    const counts = { pending: 0, expired: 0, soon: 0, rejected: 0 };
+    docsUi.docs.forEach((d) => { if (d.status === 'pending') counts.pending++; if (d.expired) counts.expired++; else if (d.status === 'approved' && d.daysToExpiry !== null && d.daysToExpiry <= 30) counts.soon++; if (d.status === 'rejected') counts.rejected++; });
+    const sel = (name, value, options) => `<select data-onchange="docs-filter" data-field="${name}">${options.map(([v, l]) => `<option value="${esc(v)}" ${value === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    return `
+      <div class="view-header"><div><h1>Documents</h1><div class="sub">Every driver document, its review status and expiry</div></div></div>
+      <div class="stat-row">
+        <button class="stat-tile" data-action="docs-quick" data-status="pending"><span>Waiting for review</span><strong>${counts.pending}</strong></button>
+        <button class="stat-tile tone-warn" data-action="docs-quick" data-status="soon"><span>Expiring in 30 days</span><strong>${counts.soon}</strong></button>
+        <button class="stat-tile tone-bad" data-action="docs-quick" data-status="expired"><span>Expired</span><strong>${counts.expired}</strong></button>
+        <button class="stat-tile" data-action="docs-quick" data-status="rejected"><span>Rejected</span><strong>${counts.rejected}</strong></button>
+      </div>
+      <div class="filter-bar">
+        <label>Status ${sel('status', docsUi.status, [['attention', 'Needs attention'], ['pending', 'Waiting for review'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['expired', 'Expired'], ['', 'All']])}</label>
+        <label>Expiring within ${sel('expiry', docsUi.expiry, [['', 'Any time'], ['7', '7 days'], ['14', '14 days'], ['30', '30 days'], ['60', '60 days'], ['90', '90 days']])}</label>
+        <label>Type ${sel('type', docsUi.type, [['', 'All types'], ...types])}</label>
+        ${state.companies.length > 1 ? `<label>Company ${sel('company', docsUi.company, [['', 'All companies'], ...state.companies.filter((c) => (c.type || 'delivery') !== 'labour').map((c) => [c.id, c.name])])}</label>` : ''}
+        <label>Sort ${sel('sort', docsUi.sort, [['expiry', 'Expiry (soonest first)'], ['uploaded', 'Newest uploads'], ['driver', 'Driver name']])}</label>
+        <label class="grow">Search<input type="search" value="${esc(docsUi.q)}" data-onchange="docs-search" placeholder="Driver or document"></label>
+      </div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Driver</th><th>Document</th><th>Status</th><th>Expiry</th><th>Uploaded</th><th>Company</th><th></th></tr></thead><tbody>
+        ${rows.length ? rows.map((d) => `<tr class="${d.expired ? 'row-alert' : ''}">
+          <td><div class="cell-title">${esc(d.driverName)}</div><div class="cell-sub">${statusText(d.driverStatus)}</div></td>
+          <td>${esc(d.label)}</td><td>${docBadge(d)}</td><td class="nowrap">${docExpiryText(d)}</td><td class="nowrap">${esc(fmtWhen(d.uploadedAt))}</td>
+          <td class="cell-wrap">${esc((d.companyNames || []).join(', '))}</td>
+          <td class="cell-actions"><a class="btn btn-sm" href="/api/documents/${esc(d.id)}/file" target="_blank" rel="noopener">View</a> <button class="btn btn-sm" data-action="nav" data-route="driver-review/${esc(d.driverId)}">Driver</button></td></tr>`).join('') : '<tr><td colspan="7"><div class="empty-state">No documents match.</div></td></tr>'}
+      </tbody></table></div>`;
+  }
+
+  // ---- Notifications --------------------------------------------------------------
+  const notifUi = { unread: 0, list: [], timer: null };
+  async function refreshNotifications() {
+    if (!state.session) return;
+    try {
+      const r = await fetch('/api/notifications?limit=30', { headers: { 'x-uma-background': '1' } });
+      if (!r.ok) return;
+      const b = await r.json();
+      const grew = b.unread > notifUi.unread;
+      notifUi.unread = b.unread; notifUi.list = b.notifications;
+      document.querySelectorAll('.bell-count').forEach((el) => { el.textContent = b.unread > 99 ? '99+' : String(b.unread); el.hidden = !b.unread; });
+      if (grew && state.session && state.session.role === 'driver') loadOnboarding().then(() => { if (state.route === 'onboarding') renderView(); });
+    } catch (e) {}
+  }
+  function startNotifications() {
+    if (notifUi.timer) clearInterval(notifUi.timer);
+    notifUi.unread = 0;
+    refreshNotifications();
+    notifUi.timer = setInterval(refreshNotifications, 60000);
+  }
+  function bellButton(cls) {
+    return `<button class="bell ${cls || ''}" data-action="notif-open" aria-label="Notifications"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5-6.71V3.5a2 2 0 1 0-4 0v.79A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z" fill="currentColor"/></svg><span class="bell-count" ${notifUi.unread ? '' : 'hidden'}>${notifUi.unread}</span></button>`;
+  }
+  function notifPanel() {
+    const list = notifUi.list;
+    return `<div class="modal-head"><h3>Notifications</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <div class="notif-actions"><button class="btn btn-sm" data-action="notif-read-all" ${notifUi.unread ? '' : 'disabled'}>Mark all as read</button><button class="btn btn-sm" data-action="nav" data-route="account">Email settings</button></div>
+      <div class="notif-list">${list.length ? list.map((n) => `
+        <button class="notif ${n.readAt ? '' : 'unread'} sev-${esc(n.severity)}" data-action="notif-go" data-id="${esc(n.id)}" data-link="${esc(n.link || '')}">
+          <span class="notif-title">${esc(n.title)}</span><span class="notif-body">${esc(n.body)}</span><span class="notif-when">${esc(fmtWhen(n.at))}</span>
+        </button>`).join('') : '<p class="helptext" style="padding:16px 0;">No notifications yet.</p>'}</div>`;
+  }
+
+  // ---- Image downsizing before upload ----------------------------------------------------
+  async function shrinkImage(file) {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1.5 * 1024 * 1024) return file;
+    try {
+      const bmp = await createImageBitmap(file);
+      const max = 2400, k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.88));
+      return blob && blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+    } catch (e) { return file; }
+  }
+
+  async function postJson(path, body, method) {
+    const r = await fetch(path, { method: method || 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok) { const err = new Error(b.error || 'That did not work.'); err.body = b; throw err; }
+    return b;
+  }
+  async function refreshAfterReview(driverId) {
+    appsUi.loaded = false; docsUi.loaded = false;
+    if (String(state.route).startsWith('driver-review')) await loadReview(driverId);
+  }
+
+  const ONB_ACTIONS = {
+    'auth-resend': async () => {
+      const r = await authCall('/api/register/resend', { ticket: gateUi.ticket });
+      gateUi.message = r.ok ? 'A new code is on its way.' : ''; gateUi.error = r.ok ? '' : (r.data.error || 'Could not send a new code.'); renderGate();
+    },
+    'onb-step': (el) => { onbUi.step = el.dataset.step; renderView(); window.scrollTo({ top: 0, behavior: 'smooth' }); },
+    'onb-submit': async () => {
+      try { await postJson('/api/onboarding/me/submit'); toast('Application submitted. We\u2019ll let you know when it\u2019s reviewed.', 'ok'); }
+      catch (e) { toast(e.message, 'err'); }
+      await loadOnboarding(); onbUi.step = 'review'; renderSidebar(); renderView();
+    },
+    'doc-delete': async (el) => {
+      if (!await confirmDialog('Remove this document? You can upload another one.', { okLabel: 'Remove', danger: true })) return;
+      try { await postJson(`/api/documents/${encodeURIComponent(el.dataset.id)}/delete`); toast('Removed.', 'ok'); } catch (e) { toast(e.message, 'err'); }
+      await loadOnboarding(); renderView();
+    },
+    'doc-approve': async (el) => {
+      try { await postJson(`/api/documents/${encodeURIComponent(el.dataset.id)}/review`, { decision: 'approve' }); toast('Document approved.', 'ok'); }
+      catch (e) { toast(e.message, 'err'); }
+      await refreshAfterReview(reviewUi.id);
+    },
+    'doc-reject': (el) => openModal(`<div class="modal-head"><h3>Reject document</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <form data-onsubmit="doc-reject" data-id="${esc(el.dataset.id)}">
+        <div class="field"><label class="field-label">Reason (the driver will see this)</label><textarea name="reason" rows="3" required placeholder="e.g. The expiry date can\u2019t be read — please upload a clearer photo."></textarea></div>
+        <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-danger" type="submit">Reject document</button></div>
+      </form>`),
+    'drv-action': (el) => {
+      const act = el.dataset.act;
+      const titles = { start_review: 'Start review', approve: 'Approve driver', request_info: 'Ask for more information', reject: 'Reject application', suspend: 'Suspend driver', reinstate: 'Reinstate driver' };
+      const needsNote = ['request_info', 'reject', 'suspend'].includes(act);
+      openModal(`<div class="modal-head"><h3>${esc(titles[act] || act)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+        <form data-onsubmit="drv-action" data-act="${esc(act)}">
+          ${needsNote ? `<div class="field"><label class="field-label">${act === 'request_info' ? 'What do they need to do?' : 'Reason'} (the driver will see this)</label><textarea name="note" rows="3" required></textarea></div>` : `<p>${act === 'approve' ? 'The driver will be told they\u2019re approved and can start work.' : act === 'reinstate' ? 'The driver can work again (if their documents are valid).' : 'The driver will see that their application is being reviewed.'}</p>`}
+          <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn ${['reject', 'suspend'].includes(act) ? 'btn-danger' : 'btn-primary'}" type="submit">${esc(titles[act] || 'Confirm')}</button></div>
+        </form>`);
+    },
+    'apps-tab': (el) => { appsUi.tab = el.dataset.tab; renderView(); },
+    'docs-quick': (el) => {
+      const s = el.dataset.status;
+      if (s === 'soon') { docsUi.status = 'approved'; docsUi.expiry = '30'; } else { docsUi.status = s; docsUi.expiry = ''; }
+      renderView();
+    },
+    'notif-open': async () => { await refreshNotifications(); openModal(notifPanel(), {}); },
+    'notif-read-all': async () => { await postJson('/api/notifications/read', { all: true }); await refreshNotifications(); openModal(notifPanel(), {}); },
+    'notif-go': async (el) => {
+      postJson('/api/notifications/read', { ids: [el.dataset.id] }).then(refreshNotifications).catch(() => {});
+      closeModal();
+      const link = el.dataset.link;
+      if (link) { if (link === 'onboarding') await loadOnboarding(); setRoute(link); }
+    },
+    'company-edit-contact': (el) => {
+      const c = state.companies.find((x) => x.id === el.dataset.id);
+      if (!c) return;
+      openModal(`<div class="modal-head"><h3>${esc(c.name)} — details</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+        <form data-onsubmit="company-contact-save" data-id="${esc(c.id)}">
+          <div class="form-grid">
+            ${field('Contact person', `<input name="contactPerson" value="${esc(c.contactPerson || '')}">`)}
+            ${field('Email', `<input name="email" type="email" value="${esc(c.email || '')}">`)}
+            ${field('Phone', `<input name="phone" type="tel" value="${esc(c.phone || '')}">`)}
+            ${field('Address', `<input name="address" value="${esc(c.address || c.siteAddress || '')}">`)}
+          </div>
+          <label class="check-row"><input type="checkbox" name="registrationOpen" value="1" ${c.registrationOpen ? 'checked' : ''}> Drivers can find this company on the public registration page</label>
+          <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
+        </form>`);
+    },
+    'company-registration-link': (el) => {
+      const c = state.companies.find((x) => x.id === el.dataset.id);
+      if (!c) return;
+      const link = `${location.origin}/#register=${encodeURIComponent(c.joinCode || '')}`;
+      openModal(`<div class="modal-head"><h3>Driver registration link — ${esc(c.name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+        <p>Send this link to drivers joining ${esc(c.name)}. It works even when public registration is switched off for this company.</p>
+        <div class="copy-box"><input readonly value="${esc(link)}" id="regLinkInput" aria-label="Registration link"><button class="btn" data-action="copy-input" data-for="regLinkInput">Copy</button></div>
+        <div class="modal-actions"><button class="btn btn-primary" data-action="modal-close">Done</button></div>`);
+    },
+  };
+  const ONB_SUBMITS = {
+    'auth-register': async (form) => {
+      const fd = new FormData(form);
+      if (fd.get('password') !== fd.get('confirm')) { gateUi.error = 'The two passwords don\u2019t match.'; return renderGate(); }
+      gateUi.busy = true; gateUi.error = ''; renderGate();
+      const r = await authCall('/api/register', { companyId: fd.get('companyId'), joinCode: (gateUi.reg && gateUi.reg.viaCode) ? gateUi.reg.code : '', name: fd.get('name'), email: fd.get('email'), mobile: fd.get('mobile'), password: fd.get('password'), consent: fd.get('consent') === '1' });
+      if (!r.ok) return authFailed(r);
+      gateUi.busy = false; gateUi.stage = 'verify'; gateUi.ticket = r.data.ticket; gateUi.verifyEmail = r.data.email; gateUi.message = ''; renderGate();
+    },
+    'auth-verify': async (form) => {
+      const code = String(new FormData(form).get('code') || '').replace(/\s+/g, '');
+      gateUi.busy = true; gateUi.error = ''; renderGate();
+      const r = await authCall('/api/register/verify', { ticket: gateUi.ticket, code });
+      if (!r.ok) return authFailed(r);
+      try { if (location.hash) history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      handleAuthResult(r);
+    },
+    'onb-save': async (form) => {
+      const fd = new FormData(form);
+      const section = form.dataset.section;
+      const val = (k) => String(fd.get(k) || '').trim();
+      const payload = {
+        personal: () => ({ personal: { firstName: val('firstName'), lastName: val('lastName'), dateOfBirth: val('dateOfBirth'), licenceNumber: val('licenceNumber'), licenceState: val('licenceState'), abn: val('abn') } }),
+        contact: () => ({ contact: { mobile: val('mobile'), email: val('email'), address: { line1: val('line1'), line2: val('line2'), suburb: val('suburb'), state: val('state'), postcode: val('postcode') } } }),
+        vehicle: () => ({ vehicle: { vehicle: { type: val('type'), rego: val('rego'), regoState: val('regoState'), make: val('make'), model: val('model'), year: val('year'), colour: val('colour') } } }),
+        emergency: () => ({ emergency: { emergencyContact: { name: val('name'), relationship: val('relationship'), phone: val('phone') } } }),
+      }[section]();
+      const reviewing = String(state.route).startsWith('driver-review');
+      try {
+        await postJson(reviewing ? `/api/onboarding/driver/${encodeURIComponent(reviewUi.id)}/profile` : '/api/onboarding/me', payload, 'PUT');
+        toast('Saved.', 'ok');
+        if (reviewing) { await refreshAfterReview(reviewUi.id); return; }
+        await loadOnboarding();
+        const idx = ONB_STEPS.findIndex(([k]) => k === section);
+        if (!['approved', 'compliance_overdue', 'suspended'].includes(onbStatus())) onbUi.step = (ONB_STEPS.slice(idx + 1).find(([k]) => !stepDone(k, state.onb.readiness)) || ONB_STEPS[Math.min(idx + 1, ONB_STEPS.length - 1)])[0];
+        renderSidebar(); renderView(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (e) { toast(e.message, 'err'); }
+    },
+    'doc-upload': async (form) => {
+      const input = form.querySelector('input[type=file]');
+      const file = input && input.files && input.files[0];
+      if (!file) { toast('Choose a file first.', 'err'); return; }
+      const expiry = form.querySelector('[name=expiry]');
+      if (expiry && expiry.required && !expiry.value) { toast('Enter the expiry date.', 'err'); expiry.focus(); return; }
+      const btn = form.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Uploading…';
+      try {
+        const f = await shrinkImage(file);
+        if (f.size > 10 * 1024 * 1024) throw new Error('That file is over 10 MB. Take a photo instead, or save the PDF smaller.');
+        const q = new URLSearchParams({ type: form.dataset.type });
+        if (expiry && expiry.value) q.set('expiry', expiry.value);
+        if (form.dataset.driver) q.set('driverId', form.dataset.driver);
+        const r = await fetch('/api/documents/upload?' + q.toString(), { method: 'POST', headers: { 'content-type': f.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(f.name) }, body: f });
+        const b = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(b.error || 'Upload failed.');
+        toast('Uploaded. It will be checked soon.', 'ok');
+        if (form.dataset.driver) await refreshAfterReview(form.dataset.driver); else { await loadOnboarding(); renderView(); }
+      } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = 'Upload'; }
+    },
+    'company-contact-save': async (form) => {
+      const fd = new FormData(form);
+      try {
+        await state.db.doc('companies/' + form.dataset.id).update({ contactPerson: String(fd.get('contactPerson') || ''), email: String(fd.get('email') || ''), phone: String(fd.get('phone') || ''), address: String(fd.get('address') || ''), registrationOpen: fd.get('registrationOpen') === '1' });
+        await loadCompanies(); closeModal(); toast('Saved.', 'ok'); renderView();
+      } catch (e) { toast(e.message, 'err'); }
+    },
+    'doc-reject': async (form) => {
+      try { await postJson(`/api/documents/${encodeURIComponent(form.dataset.id)}/review`, { decision: 'reject', reason: new FormData(form).get('reason') }); closeModal(); toast('Document rejected. The driver has been told.', 'ok'); }
+      catch (e) { toast(e.message, 'err'); return; }
+      await refreshAfterReview(reviewUi.id);
+    },
+    'drv-action': async (form) => {
+      try { await postJson(`/api/onboarding/driver/${encodeURIComponent(reviewUi.id)}/action`, { action: form.dataset.act, note: new FormData(form).get('note') || '' }); closeModal(); toast('Done. The driver has been told.', 'ok'); }
+      catch (e) { toast(e.message, 'err'); return; }
+      await refreshAfterReview(reviewUi.id);
+    },
+  };
+  const ONB_CHANGES = {
+    'doc-file-picked': (el) => { const span = el.closest('form').querySelector('.file-name'); if (span) span.textContent = el.files && el.files[0] ? el.files[0].name : ''; },
+    'apps-search': (el) => { appsUi.q = el.value; renderView(); },
+    'apps-company': (el) => { appsUi.company = el.value; renderView(); },
+    'docs-filter': (el) => { docsUi[el.dataset.field] = el.value; renderView(); },
+    'docs-search': (el) => { docsUi.q = el.value; renderView(); },
+  };
 
   // =================================================================
   // Users & Access, Activity Log, My Account
@@ -2614,6 +3221,7 @@
   // ---------------------------------------------------------------
   const VIEWS = {
     users: viewUsers, activity: viewActivity, account: viewAccount,
+    onboarding: viewOnboarding, applications: viewApplications, documents: viewDocuments, 'driver-review': viewDriverReview,
     dashboard: viewDashboard, entry: viewEntry, records: viewRecords, drivers: viewDrivers, companies: viewCompanies,
     summary: viewSummary, payments: viewPayments, export: viewExport, settings: viewSettings,
     labour: () => viewLabour(),
@@ -5203,12 +5811,14 @@
   }
 
   function renderView() {
-    let route = VIEWS[state.route] ? state.route : 'dashboard';
+    const base = String(state.route || '').split('/')[0];
+    let route = VIEWS[base] ? base : 'dashboard';
     const role = state.session ? state.session.role : null;
-    if (!roleAllowed(route, role)) { route = homeRoute(role); }
-    state.route = route;
+    if (!roleAllowed(route, role)) { route = homeRoute(role); state.route = route; }
+    else if (route !== base) state.route = route;
     const fab = document.getElementById('aiFab'); if (fab) fab.hidden = !state.session;
     document.getElementById('content').innerHTML = VIEWS[route]();
+    document.querySelectorAll('.bell-count').forEach((el) => { el.textContent = String(notifUi.unread); el.hidden = !notifUi.unread; });
     if (route === 'driver-route' || route === 'routes') saveRouteDraftSoon();
     if (document.getElementById('routeMap')) initRouteMap(); else if (routeMap) { try { routeMap.remove(); } catch (e) {} routeMap = null; }
     const topbarTitle = document.getElementById('topbar-title');
@@ -6412,6 +7022,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
         data.otherRate = Number(fd.get('otherRate')) || 0;
         data.rate = 0;
       }
+      if (type !== 'labour') data.registrationOpen = fd.get('registrationOpen') === '1';
       if (id) await state.db.doc('companies/' + id).update(data);
       else await state.db.collection('companies').add(Object.assign({ active: true, createdAt: new Date().toISOString() }, data));
       await loadCompanies(); closeModal(); toast('Company saved.', 'ok'); renderView();
@@ -6645,9 +7256,9 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     const fn = CHANGE_HANDLERS[el.dataset.onchange];
     if (fn) fn(el, e);
   });
-  Object.assign(ACTIONS, USER_ACTIONS);
-  Object.assign(SUBMIT_HANDLERS, USER_SUBMITS);
-  Object.assign(CHANGE_HANDLERS, USER_CHANGES);
+  Object.assign(ACTIONS, USER_ACTIONS, ONB_ACTIONS);
+  Object.assign(SUBMIT_HANDLERS, USER_SUBMITS, ONB_SUBMITS);
+  Object.assign(CHANGE_HANDLERS, USER_CHANGES, ONB_CHANGES);
   // Remember the Start/Finish choices on an unfinished route too.
   ['input', 'change'].forEach((type) => document.addEventListener(type, (e) => {
     const f = e.target && e.target.closest && e.target.closest('form[data-onsubmit="route-plan"]');
@@ -6714,8 +7325,9 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
   // ---------------------------------------------------------------
   async function boot2() {
     document.getElementById('shell').classList.remove('hidden');
+    startNotifications();
     const initialRoute = location.hash.replace('#', '') || 'dashboard';
-    state.route = VIEWS[initialRoute] ? initialRoute : 'dashboard';
+    state.route = VIEWS[initialRoute.split('/')[0]] ? initialRoute : 'dashboard';
     const restored = await restoreRouteDraft();
     renderSidebar();
     renderView();

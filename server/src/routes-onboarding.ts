@@ -211,7 +211,7 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
       const names = (await env.store.list('companies')).filter((c) => companies.includes(c.id)).map((c) => c.data.name).join(', ');
       await notify(env, await recipientsFor(env, { companyIds: companies, permission: 'onboarding.review' }), {
         type: 'driver_registered', title: `New driver registered: ${profile.name}`, body: `${profile.name} registered to drive for ${names}. They still need to complete their profile and upload documents.`,
-        link: `onboarding/${profile.driverId}`, driverId: profile.driverId, companyIds: companies,
+        link: `driver-review/${profile.driverId}`, driverId: profile.driverId, companyIds: companies,
       });
     }
     await env.store.delete('_tickets', t.id);
@@ -258,7 +258,7 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
     const companies = driverCompanyIds(next);
     await notify(env, await recipientsFor(env, { companyIds: companies, permission: 'onboarding.review' }), {
       type: 'application_submitted', title: `${next.name} ${wasInfo ? 're-submitted' : 'submitted'} their application`, body: `${next.name}'s driver application is ready for review.`,
-      link: `onboarding/${id}`, driverId: id, companyIds: companies,
+      link: `driver-review/${id}`, driverId: id, companyIds: companies,
     });
     await logActivity(env, account, { action: 'submit', entity: 'drivers', entityId: id, driverId: id, summary: `${next.name} submitted their driver application`, companyIds: companies, ip });
     return json({ ok: true, status: 'registration_submitted' });
@@ -310,7 +310,7 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
     if (account.role === 'driver') {
       await notify(env, await recipientsFor(env, { companyIds: companies, permission: 'documents.review', exclude: account.id }), {
         type: 'document_uploaded', title: `${current.name} uploaded a ${type.label.toLowerCase()}`, body: `A new ${type.label.toLowerCase()} is waiting for review.`,
-        link: `onboarding/${driverId}`, driverId, companyIds: companies, documentId: docId,
+        link: `driver-review/${driverId}`, driverId, companyIds: companies, documentId: docId,
       });
     }
     await logActivity(env, account, { action: 'upload', entity: DOCS, entityId: docId, driverId, summary: `${account.name} uploaded ${current.name}'s ${type.label.toLowerCase()}`, companyIds: companies, ip });
@@ -492,7 +492,7 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
       if (['approve', 'reject', 'suspend', 'reinstate'].includes(name)) {
         await notify(env, await recipientsFor(env, { companyIds: companies, permission: 'onboarding.review', exclude: account.id }), {
           type: name === 'approve' ? 'driver_approved' : name === 'reject' ? 'driver_rejected' : 'driver_suspended',
-          title: `${next.name}: ${rule.label.toLowerCase()} by ${account.name}`, body: note || `${next.name} is now ${statusLabel(to).toLowerCase()}.`, link: `onboarding/${driverId}`, driverId, companyIds: companies,
+          title: `${next.name}: ${rule.label.toLowerCase()} by ${account.name}`, body: note || `${next.name} is now ${statusLabel(to).toLowerCase()}.`, link: `driver-review/${driverId}`, driverId, companyIds: companies,
         });
       }
       const action = name === 'start_review' ? 'review' : name;
@@ -539,7 +539,7 @@ async function saveProfile(env: AppEnv, account: Account, driverId: string, body
   } else if (account.role === 'driver' && changed.length && ['approved', 'compliance_overdue', 'suspended'].includes(status)) {
     const companies = driverCompanyIds(next);
     await notify(env, await recipientsFor(env, { companyIds: companies, permission: 'drivers.view', exclude: account.id }), {
-      type: 'driver_updated', title: `${next.name} updated their details`, body: `Changed: ${changed.join(', ')}.`, link: `onboarding/${driverId}`, driverId, companyIds: companies,
+      type: 'driver_updated', title: `${next.name} updated their details`, body: `Changed: ${changed.join(', ')}.`, link: `driver-review/${driverId}`, driverId, companyIds: companies,
     });
   }
   if (changed.length) await logActivity(env, account, { action: 'update', entity: 'drivers', entityId: driverId, driverId, summary: `${account.name} updated ${next.name}'s ${changed.join(', ')}`, companyIds: driverCompanyIds(next), ip });
