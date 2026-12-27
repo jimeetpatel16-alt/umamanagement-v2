@@ -1,11 +1,33 @@
 /* ============================================================
    Driver Payments — application logic
    Single-page app: hash-routed views over a shared `state` object,
-   backed by the `db` capability (falls back to a localStorage shim
-   when previewed outside claude.ai so the app never breaks).
+   backed by the UMA Management server (Node.js on AWS) through the
+   Firestore-like shim below.
    ============================================================ */
 (function () {
   'use strict';
+
+  // ---------------------------------------------------------------
+  // Every request to our own API carries the app header (the server refuses
+  // changes without it, which blocks cross-site attacks). If the server says
+  // the session has ended, go back to the sign-in screen.
+  // ---------------------------------------------------------------
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    let sameOriginApi = false;
+    try { const u = new URL(url, location.href); sameOriginApi = u.origin === location.origin && u.pathname.startsWith('/api/'); } catch (e) {}
+    if (!sameOriginApi) return nativeFetch(input, init);
+    const opts = Object.assign({ credentials: 'same-origin' }, init || {});
+    const headers = new Headers(opts.headers || (typeof input !== 'string' && input.headers) || {});
+    headers.set('x-requested-with', 'uma');
+    opts.headers = headers;
+    return nativeFetch(input, opts).then((res) => {
+      const path = new URL(url, location.href).pathname;
+      if (res.status === 401 && !path.startsWith('/api/auth/') && window.__umaOnSessionEnded) window.__umaOnSessionEnded();
+      return res;
+    });
+  };
 
   // ---------------------------------------------------------------
   // Local-fallback DB shim (same call surface as the real db capability,
@@ -151,8 +173,9 @@
   };
 
   const SESSION_KEY = 'driverpay_session';
-  const VALID_ROLES = new Set(['admin', 'manager', 'staff', 'driver', 'labour']);
+  const VALID_ROLES = new Set(['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour']);
 
+  // What the app remembers about the signed-in person (from the server's /api/auth/me).
   function sessionFromStaff(staffMember) {
     return {
       staffId: staffMember.id,
@@ -161,7 +184,23 @@
       driverId: staffMember.driverId || null,
       labourId: staffMember.labourId || null,
       pages: Array.isArray(staffMember.pages) ? staffMember.pages.slice() : null,
+      companyIds: Array.isArray(staffMember.companyIds) ? staffMember.companyIds.slice() : [],
+      permissions: Array.isArray(staffMember.permissions) ? staffMember.permissions.slice() : null,
+      email: staffMember.email || '',
+      username: staffMember.username || '',
+      mobile: staffMember.mobile || '',
+      subcontractorName: staffMember.subcontractorName || '',
+      mfaEnabled: !!staffMember.mfaEnabled,
+      hasPassword: !!staffMember.hasPassword,
+      idleMinutes: Number(staffMember.idleMinutes) || 0,
     };
+  }
+  // Sub-Admin and Main Admin permission check (server enforces the same).
+  function hasPerm(p) {
+    const s = state.session;
+    if (!s) return false;
+    if (s.role === 'subadmin' || s.role === 'admin') return Array.isArray(s.permissions) ? s.permissions.includes(p) : s.role === 'admin';
+    return false;
   }
 
   function persistSession(session) {
@@ -309,11 +348,9 @@
       doc: makeDocRef,
       collection: makeCollRef,
       async authStatus() { return request('/api/auth/status'); },
-      async lookupStaff(mobile) { return (await request('/api/auth/lookup', { method: 'POST', body: JSON.stringify({ mobile }) })).accounts || []; },
-      async verifyPin(staffId, pin) { return request('/api/auth/verify', { method: 'POST', body: JSON.stringify({ staffId, pin }) }); },
       async authMe() { return request('/api/auth/me'); },
       async authLogout() { return request('/api/auth/logout', { method: 'POST', body: '{}' }); },
-      async authSignup(name, mobile, pin) { return request('/api/auth/signup', { method: 'POST', body: JSON.stringify({ name, mobile, pin }) }); }
+      async authUsers() { return (await request('/api/users')).users || []; }
     };
   }
 
@@ -334,7 +371,9 @@
           state.usingFallback = false;
         }
       }
-    } catch (e) { /* local preview / offline */ }
+    } catch (e) { /* offline */ }
+    // On the real website the shared server is the only source of truth: never fall back to a copy in this browser.
+    if (!db && /^https?:$/.test(location.protocol)) { state.db = null; state.remoteDb = false; state.usingFallback = false; return; }
     if (!db) {
       try { db = window.claude && window.claude.use ? await window.claude.use('db') : null; } catch (e) { db = null; }
       if (!db) { db = makeLocalDbShim(); state.usingFallback = true; state.remoteDb = false; }
@@ -519,31 +558,34 @@
   // AND direct hash navigation (see renderView below) are governed by the
   // same data, for every role including 'driver' and 'labour'.
   const NAV = [
-    { id: 'dashboard', label: 'Dashboard', mono: 'DB', roles: ['admin', 'manager', 'staff'] },
-    { id: 'entry', label: 'Daily Entry', mono: 'EN', roles: ['admin', 'manager', 'staff'] },
-    { id: 'records', label: 'Records', mono: 'RC', roles: ['admin', 'manager', 'staff'] },
-    { id: 'drivers', label: 'Drivers', mono: 'DR', roles: ['admin', 'manager'] },
-    { id: 'companies', label: 'Companies', mono: 'CO', roles: ['admin', 'manager'] },
+    { id: 'dashboard', label: 'Dashboard', mono: 'DB', roles: ['admin', 'manager', 'staff', 'subadmin'] },
+    { id: 'entry', label: 'Daily Entry', mono: 'EN', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
+    { id: 'records', label: 'Records', mono: 'RC', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
+    { id: 'drivers', label: 'Drivers', mono: 'DR', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'companies', label: 'Companies', mono: 'CO', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'labour', label: 'Labour', mono: 'LB', roles: ['admin', 'manager'] },
     { id: 'rate-cards', label: 'Rate Cards', mono: 'RT', roles: ['admin', 'manager'] },
     { id: 'labour-shifts', label: 'Labour Shifts', mono: 'SH', roles: ['admin', 'manager'] },
-    { id: 'summary', label: 'Driver Summary', mono: 'SU', roles: ['admin', 'manager', 'staff'] },
+    { id: 'summary', label: 'Driver Summary', mono: 'SU', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
     { id: 'payments', label: 'Payments', mono: 'PA', roles: ['admin', 'manager', 'staff'] },
-    { id: 'driver-submissions', label: 'Driver Submissions', mono: 'DS', roles: ['admin', 'manager'] },
-    { id: 'delivery-blocks', label: 'Delivery Blocks', mono: 'BK', roles: ['admin', 'manager'] },
-    { id: 'driver-assignments', label: 'Driver Assignments', mono: 'AS', roles: ['admin', 'manager'] },
-    { id: 'driver-performance', label: 'Driver Performance', mono: 'DP', roles: ['admin', 'manager'] },
-    { id: 'routes', label: 'Routes', mono: 'RO', roles: ['admin', 'manager'] },
+    { id: 'driver-submissions', label: 'Driver Submissions', mono: 'DS', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'delivery-blocks', label: 'Delivery Blocks', mono: 'BK', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'driver-assignments', label: 'Driver Assignments', mono: 'AS', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'driver-performance', label: 'Driver Performance', mono: 'DP', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'routes', label: 'Routes', mono: 'RO', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'labour-logs', label: 'Labour Logs', mono: 'LL', roles: ['admin', 'manager'] },
     { id: 'invoices', label: 'Invoices', mono: 'IV', roles: ['admin', 'manager'] },
     { id: 'export', label: 'Excel Export', mono: 'XL', roles: ['admin', 'manager', 'staff'] },
-    { id: 'settings', label: 'Settings', mono: 'ST', roles: ['admin'] },
+    { id: 'activity', label: 'Activity Log', mono: 'AL', roles: ['admin', 'manager', 'subadmin'] },
+    { id: 'users', label: 'Users & Access', mono: 'UA', roles: ['admin'], perm: 'users.manage' },
+    { id: 'settings', label: 'Settings', mono: 'ST', roles: ['admin'], perm: 'settings.manage' },
     { id: 'driver-route', label: 'Route', mono: 'RT', roles: ['driver'] },
     { id: 'driver-submit', label: "Today's Deliveries", mono: 'DD', roles: ['driver'] },
     { id: 'driver-my-history', label: 'My Submissions', mono: 'MS', roles: ['driver'] },
     { id: 'labour-log', label: 'Today', mono: 'LW', roles: ['labour'] },
     { id: 'labour-my-shifts', label: 'My Shifts', mono: 'US', roles: ['labour'] },
     { id: 'labour-my-history', label: 'My Logs', mono: 'ML', roles: ['labour'] },
+    { id: 'account', label: 'My Account', mono: 'ME', roles: ['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour'], hidden: true },
   ];
 
   function isAdmin() { return state.session && state.session.role === 'admin'; }
@@ -567,9 +609,13 @@
   function roleAllowed(route, role) {
     const nav = NAV.find((n) => n.id === route);
     if (!nav || !nav.roles) return true;
+    if (route === 'account') return !!role;
     if (role === 'staff') return staffPageList(state.session && state.session.pages).includes(route);
-    return nav.roles.includes(role);
+    if (!nav.roles.includes(role)) return false;
+    if (nav.perm && (role === 'subadmin' || role === 'admin')) return role === 'admin' && !(nav.perm in ADMIN_PERMS_LIST) ? true : hasPerm(nav.perm);
+    return true;
   }
+  const ADMIN_PERMS_LIST = { 'users.manage': 1, 'settings.manage': 1, 'finance.view': 1 };
   function homeRoute(role) {
     if (role === 'driver') return 'driver-submit';
     if (role === 'labour') return 'labour-log';
@@ -579,7 +625,7 @@
 
   function navHtml() {
     const role = state.session ? state.session.role : null;
-    return NAV.filter((n) => roleAllowed(n.id, role)).map((n) => `
+    return NAV.filter((n) => !n.hidden && roleAllowed(n.id, role)).map((n) => `
       <button class="nav-link ${state.route === n.id ? 'active' : ''}" data-action="nav" data-route="${n.id}">
         <span class="ic tnum" style="font-size:.62rem;font-weight:800;">${n.mono}</span>${esc(n.label)}
       </button>
@@ -593,12 +639,14 @@
       ${navHtml()}
       ${state.session ? `<button class="nav-link nav-ai" data-action="ai-help-open"><span class="ic" aria-hidden="true">✦</span>Ask AI</button>` : ''}
       <div id="staffbox">
-        <div class="avatar">${esc((state.session && state.session.name || '?').slice(0, 2).toUpperCase())}</div>
-        <div class="who">
-          <div class="name">${esc(state.session ? state.session.name : '')}</div>
-          <div class="role">${esc(state.session ? state.session.role : '')}</div>
-        </div>
-        <button data-action="switch-user" title="Switch user" aria-label="Switch user">⇄</button>
+        <button class="staffbox-me" data-action="nav" data-route="account" title="My account">
+          <span class="avatar">${esc((state.session && state.session.name || '?').slice(0, 2).toUpperCase())}</span>
+          <span class="who">
+            <span class="name">${esc(state.session ? state.session.name : '')}</span>
+            <span class="role">${esc(state.session ? roleLabel(state.session.role) + (state.session.subcontractorName ? ' · ' + state.session.subcontractorName : '') : '')}</span>
+          </span>
+        </button>
+        <button data-action="switch-user" title="Sign out" aria-label="Sign out">⏻</button>
       </div>
     `;
     const mn = document.getElementById('mobilenav');
@@ -859,7 +907,7 @@
       if (existing) {
         resolvedRows.push(Object.assign({}, r, { driverName: existing.name }));
       } else {
-        await state.db.collection('drivers').add({ name: typedName, vehicleType: r.vehicle || 'Car', active: true, createdAt: new Date().toISOString() });
+        await state.db.collection('drivers').add({ name: typedName, vehicleType: r.vehicle || 'Car', active: true, companyIds: companyIdsForNewDriver(r.companyName), createdAt: new Date().toISOString() });
         // Remember it right away so a second row in the same batch with the
         // same new name reuses this driver instead of creating a duplicate.
         state.drivers.push({ name: typedName, vehicleType: r.vehicle || 'Car', active: true });
@@ -1239,13 +1287,25 @@
     `;
   }
 
+  // A new driver belongs to the company they deliver for (Sub-Admins: always one of theirs).
+  function companyIdsForNewDriver(companyName) {
+    const c = state.companies.find((x) => String(x.name || '').trim().toLowerCase() === String(companyName || '').trim().toLowerCase());
+    if (c) return [c.id];
+    if (state.session && state.session.role === 'subadmin' && state.session.companyIds.length) return [state.session.companyIds[0]];
+    return [];
+  }
   function driverModal(driver) {
     const isEdit = !!driver;
+    const deliveryCompanies = state.companies.filter((c) => (c.type || 'delivery') !== 'labour' && (c.active !== false || (driver && (driver.companyIds || []).includes(c.id))));
+    const chosen = isEdit ? (driver.companyIds || []) : (state.session && state.session.role === 'subadmin' && deliveryCompanies.length === 1 ? [deliveryCompanies[0].id] : []);
     openModal(`
       <div class="modal-head"><h3>${isEdit ? 'Edit driver' : 'Add driver'}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
       <form data-onsubmit="driver-save" data-id="${isEdit ? driver.id : ''}">
         <div class="field" style="margin-bottom:12px;"><label class="field-label">Name</label><input type="text" name="name" value="${isEdit ? esc(driver.name) : ''}" required></div>
-        <div class="field"><label class="field-label">Default vehicle</label><select name="vehicleType">${vehicleOptions(isEdit ? driver.vehicleType : 'Car')}</select></div>
+        <div class="field" style="margin-bottom:12px;"><label class="field-label">Default vehicle</label><select name="vehicleType">${vehicleOptions(isEdit ? driver.vehicleType : 'Car')}</select></div>
+        <div class="field"><label class="field-label">Companies this driver works for</label>
+          ${deliveryCompanies.length ? `<div class="check-grid">${deliveryCompanies.map((c) => `<label class="check-row"><input type="checkbox" name="companyIds" value="${esc(c.id)}" ${chosen.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>` : '<p class="helptext">No delivery companies yet.</p>'}
+          <p class="helptext">Sub-Admins of these companies can see and manage this driver.</p></div>
         <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px;">
           <button type="button" class="btn" data-action="modal-close">Cancel</button>
           <button type="submit" class="btn btn-primary">${isEdit ? 'Save changes' : 'Add driver'}</button>
@@ -1699,7 +1759,7 @@
       const r = importPreviewRows[idx];
       if (!r.date || !r.driverName) continue;
       if (!driverByName(r.driverName)) {
-        await state.db.collection('drivers').add({ name: r.driverName, vehicleType: r.vehicle || 'Car', active: true, createdAt: new Date().toISOString() });
+        await state.db.collection('drivers').add({ name: r.driverName, vehicleType: r.vehicle || 'Car', active: true, companyIds: companyIdsForNewDriver(r.companyName), createdAt: new Date().toISOString() });
       }
       const vehicle = r.vehicle || 'Car';
       const companyName = r.companyName || '';
@@ -1854,249 +1914,706 @@
       </div>
 
       <div class="card" style="margin-bottom:18px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-          <h3>Staff & permissions</h3>
-          <button class="btn btn-sm" data-action="staff-add">+ Add staff</button>
-        </div>
-        <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Mobile</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${staffRows}</tbody></table></div>
-        <p class="helptext" style="margin-top:10px;">Every login (admin, staff, manager, driver or labour) signs in with its mobile number + PIN. This is not a secure login — anyone who knows the mobile number and PIN can sign in as that account.</p>
-      </div>
-
-      <div class="card" style="margin-bottom:18px;">
-        <h3 style="margin-bottom:8px;">Data backup & restore</h3>
-        <p class="helptext" style="margin:0 0 12px;">Download a full JSON backup of your local UMA Management data, or restore a previous backup. Store backup files somewhere private because they may contain staff details, payment records and PINs.</p>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <button class="btn btn-primary" type="button" data-action="backup-export">⬇ Download full backup</button>
-          <button class="btn" type="button" data-action="backup-import-open">Restore from backup</button>
-          <input type="file" id="backupFileInput" accept=".json,application/json" hidden>
-        </div>
-        <p class="helptext" style="margin:12px 0 0;color:var(--danger,#a33);">Local browser mode: data stays in this browser on this device. Clearing browser data or using another device will not transfer your records. Publishing this site does not create shared multi-user storage or secure server-side permissions.</p>
-      </div>
-
-      <div class="card">
-        <h3 style="margin-bottom:14px;">Website field → Excel column mapping</h3>
-        <div class="table-wrap">
-          <table class="data mapping-table">
-            <thead><tr><th>Website field</th><th>Excel column (Driver Payments)</th><th>Calculation</th></tr></thead>
-            <tbody>
-              <tr><td>Date</td><td>A</td><td>Direct value</td></tr>
-              <tr><td>Block</td><td>B</td><td>Direct value</td></tr>
-              <tr><td>Driver Name</td><td>C</td><td>Direct value</td></tr>
-              <tr><td>Vehicle</td><td>D</td><td>Direct value — picks which of the Company's Car/Van/Other rates applies</td></tr>
-              <tr><td>Company</td><td>E</td><td>Direct value — looked up against the Companies sheet</td></tr>
-              <tr><td>Parcels</td><td>F</td><td>Direct value (only used by Per-Parcel companies)</td></tr>
-              <tr><td>Base pay</td><td>G — That Day Pay</td><td>Formula: VLOOKUP(Company + Vehicle, Companies sheet) → that vehicle's Fixed rate, or Per-Parcel rate × Parcels — unless manually overridden</td></tr>
-              <tr><td>Bonus</td><td>H</td><td>Direct value (added by this app)</td></tr>
-              <tr><td>Adjustment</td><td>I</td><td>Direct value (added by this app)</td></tr>
-              <tr><td>Final Payment</td><td>J</td><td>Formula: G+H+I</td></tr>
-              <tr><td>Payment Ref</td><td>K</td><td>Auto-generated on save</td></tr>
-              <tr><td>Payment Status</td><td>L</td><td>Direct value</td></tr>
-              <tr><td>Notes</td><td>M</td><td>Direct value</td></tr>
-              <tr><td>Company rates</td><td>Companies sheet</td><td>One row per company: Name / Company Type / Rate Type / Car Rate / Van Rate / Other Rate / Hourly Rate</td></tr>
-              <tr><td>Driver totals</td><td>Driver Summary sheet</td><td>COUNTIF / COUNTIFS / SUMIF against Driver Payments</td></tr>
-              <tr><td>Company totals</td><td>Company Summary sheet</td><td>COUNTIF / SUMIF against Driver Payments</td></tr>
-              <tr><td>Daily totals</td><td>Daily Summary sheet</td><td>COUNTIF / COUNTIFS / SUMIF against Driver Payments</td></tr>
-            </tbody>
-          </table>
-        </div>
+        <h3 style="margin-bottom:6px;">Users &amp; access</h3>
+        <p class="helptext" style="margin-bottom:12px;">Main Admins, Sub-Admins, Managers and Staff are managed on the Users &amp; Access page. Driver and Labour app logins are set up on the Drivers and Labour pages.</p>
+        <button class="btn" data-action="nav" data-route="users">Open Users &amp; Access</button>
       </div>
     `;
   }
 
   // ---------------------------------------------------------------
-  // Gate (staff select + PIN)
+  // Sign-in
+  //
+  // Everyone signs in with their mobile number, email or username plus their
+  // password (drivers and labour can still use their 4-digit PIN). Admin-type
+  // logins (Main Admin, Manager, Staff, Sub-Admin) then enter the 6-digit code
+  // from their authenticator app. Accounts still on an old PIN are taken
+  // through a one-time setup: new password, then authenticator.
   // ---------------------------------------------------------------
-  // ---------------------------------------------------------------
-  // Every account (admin/staff/manager/driver/labour) lives in `staff` and
-  // logs in with mobile number + PIN. `gateStage` walks: 'mobile' (enter
-  // mobile number) -> 'pin' (keypad, once a matching account is found).
-  // The very first account ever created (no staff docs yet) instead sees a
-  // one-time Sign Up screen that bootstraps the first Admin account.
-  // ---------------------------------------------------------------
-  let pinBuffer = '';
-  let pinTargetStaffId = null;
-  let gateCandidateStaffIds = [];
-  let gateStage = 'mobile';
-  let gateMobileDraft = '';
-  let gateSubmitting = false;
+  const gateUi = { stage: 'login', identifier: '', secret: '', ticket: '', needs: [], choose: [], totpSecret: '', otpauth: '', recovery: [], pendingUser: null, name: '', message: '', error: '', busy: false, useRecovery: false, emailEnabled: false };
   let switchingUser = false;
+  let gateSubmitting = false;
+  const ROLE_LABELS = { admin: 'Main Admin', manager: 'Manager', staff: 'Staff', subadmin: 'Sub-Admin', driver: 'Driver', labour: 'Labour' };
+  const roleLabel = (r) => ROLE_LABELS[String(r || '').toLowerCase()] || String(r || '');
 
-  // Return to the login gate without a full page reload. This avoids stale
-  // admin hashes, browser reload races, and leftover PIN/session state when
-  // switching between Admin, Manager, Staff, Driver, and Labour accounts.
+  function gateReset(stage, extra) {
+    Object.assign(gateUi, { stage: stage || 'login', secret: '', ticket: '', needs: [], choose: [], totpSecret: '', otpauth: '', recovery: [], pendingUser: null, error: '', busy: false, useRecovery: false }, extra || {});
+  }
+
+  // Return to the sign-in screen without a full page reload, clearing the
+  // previous person's page and data so it is never shown to the next person.
   function showLoginGate(options) {
     options = options || {};
+    stopIdleTimer();
+    const wasSignedIn = !!state.session;
     state.session = null;
     state.route = 'dashboard';
     state.recordsFilter = null;
-    pinBuffer = '';
-    pinTargetStaffId = null;
-    gateCandidateStaffIds = [];
-    gateStage = 'mobile';
     gateSubmitting = false;
-    if (options.clearMobile !== false) gateMobileDraft = '';
     clearPersistedSession();
-    if (state.remoteDb && state.db && state.db.authLogout) state.db.authLogout().catch((error) => console.warn('UMA remote logout:', error));
-
-    // Clear the previous role's URL hash so it is never restored for the
-    // next person signing in on this device.
-    try {
-      if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-    } catch (e) {
-      location.hash = '';
-    }
-
+    if (wasSignedIn && options.logout !== false && state.remoteDb && state.db && state.db.authLogout) state.db.authLogout().catch((error) => console.warn('UMA remote logout:', error));
+    try { if (location.hash) history.replaceState(null, '', location.pathname + location.search); } catch (e) { location.hash = ''; }
     closeModal();
     window.__confirmResolve = null;
     document.getElementById('mobilenav').classList.add('hidden');
     document.getElementById('drawer-backdrop').classList.add('hidden');
     document.getElementById('shell').classList.add('hidden');
+    document.getElementById('content').innerHTML = '';
     const gate = document.getElementById('gate');
     gate.classList.remove('hidden');
+    gateReset('login', { message: options.message || '' });
     renderGate();
-    const mobileInput = gate.querySelector('input[name="mobile"]');
-    if (mobileInput) {
-      try { mobileInput.focus({ preventScroll: true }); } catch (e) { mobileInput.focus(); }
-    }
   }
 
-  function gateStorageNotice() {
-    if (!state.usingFallback) return '';
-    return `<div class="gate-storage-notice" role="status"><strong>Offline copy</strong><span>This phone is using its own saved data. Changes won't show on other devices.</span></div>`;
+  async function authCall(path, body) {
+    const res = await fetch(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    return { ok: res.ok, status: res.status, data };
   }
 
-  function showGateError(message) {
-    const error = document.getElementById('gate-mobile-error');
-    if (error) {
-      error.textContent = String(message || 'Unable to continue. Please try again.');
-      error.hidden = false;
-      error.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    } else {
-      toast(message || 'Unable to continue. Please try again.', 'err');
-    }
+  function gateField(id, label, input, hint) {
+    return `<div class="auth-field"><label for="${id}">${esc(label)}</label>${input}${hint ? `<p class="auth-hint">${hint}</p>` : ''}</div>`;
+  }
+  function secretInput(id, name, autocomplete, extra) {
+    return `<div class="auth-secret"><input id="${id}" name="${name}" type="password" autocomplete="${autocomplete}" spellcheck="false" autocapitalize="off" ${extra || ''} required><button type="button" class="auth-eye" data-action="auth-toggle-secret" data-for="${id}" aria-label="Show password">Show</button></div>`;
+  }
+  function passwordRules(id) {
+    return `<ul class="auth-rules" id="${id}-rules" aria-live="polite">
+      <li data-rule="len">At least 10 characters</li>
+      <li data-rule="mix">Three of: lower-case, capitals, numbers, symbols</li>
+      <li data-rule="match">Both entries match</li></ul>`;
+  }
+  function updatePasswordRules(form) {
+    const pw = form.querySelector('[name="password"]'), pw2 = form.querySelector('[name="confirm"]');
+    const list = form.querySelector('.auth-rules');
+    if (!pw || !list) return;
+    const v = pw.value || '';
+    const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(v)).length;
+    const set = (rule, ok) => { const li = list.querySelector(`[data-rule="${rule}"]`); if (li) li.classList.toggle('ok', ok); };
+    set('len', v.length >= 10); set('mix', kinds >= 3); set('match', !!v && !!pw2 && pw2.value === v);
   }
 
-  function clearGateError() {
-    const error = document.getElementById('gate-mobile-error');
-    if (error) { error.textContent = ''; error.hidden = true; }
+  function authShell(title, sub, body, opts) {
+    opts = opts || {};
+    const brand = esc(state.settings.businessName || 'UMA Management');
+    return `
+      <div class="auth-wrap">
+        <div class="auth-panel" aria-hidden="true">
+          <div class="auth-panel-inner">
+            <div class="auth-logo"><span class="brand-mark">UM</span><span>${brand}</span></div>
+            <p class="auth-panel-lead">Fleet, driver and compliance management in one place.</p>
+            <ul class="auth-panel-points"><li>Driver onboarding and document checks</li><li>Expiry reminders before anything lapses</li><li>Every change recorded</li></ul>
+          </div>
+        </div>
+        <div class="auth-main">
+          <div class="auth-card" role="region" aria-label="${esc(title)}">
+            <div class="auth-logo auth-logo-small"><span class="brand-mark">UM</span><span>${brand}</span></div>
+            ${opts.step ? `<p class="auth-step">${esc(opts.step)}</p>` : ''}
+            <h1 class="auth-title">${esc(title)}</h1>
+            ${sub ? `<p class="auth-sub">${sub}</p>` : ''}
+            ${gateUi.message ? `<div class="auth-note" role="status">${esc(gateUi.message)}</div>` : ''}
+            ${gateUi.error ? `<div class="auth-error" role="alert">${esc(gateUi.error)}</div>` : ''}
+            ${body}
+          </div>
+          <p class="auth-foot">Secured sign-in. Your session ends automatically when you're inactive.</p>
+        </div>
+      </div>`;
   }
 
+  let gateLastStage = '';
   function renderGate() {
     const gate = document.getElementById('gate');
-    if (state.staff.length === 0 && (!state.remoteDb || state.accountSetupRequired)) {
-      gate.innerHTML = `
-        <div class="gate-card card">
-          <div class="brand" style="padding:0 0 10px;"><div class="brand-mark">UM</div><div class="brand-text">${esc(state.settings.businessName || 'UMA Management')}<small>Sign up — first admin account</small></div></div>
-          <h2 style="margin-bottom:6px;">Create the first admin account</h2>
-          <p class="helptext" style="margin-bottom:16px;">Your mobile number becomes your login ID, with a 4-digit PIN.</p>
-          ${gateStorageNotice()}
-          <form data-onsubmit="gate-signup-admin" novalidate>
-            <div class="field" style="margin-bottom:12px;"><label class="field-label" for="gate-name">Your name</label><input id="gate-name" type="text" name="name" autocomplete="name" required></div>
-            <div class="field" style="margin-bottom:12px;"><label class="field-label" for="gate-signup-mobile">Mobile number</label><input id="gate-signup-mobile" type="tel" inputmode="tel" autocomplete="tel" name="mobile" required></div>
-            <div class="field" style="margin-bottom:12px;"><label class="field-label" for="gate-signup-pin">Choose a 4-digit PIN</label><input id="gate-signup-pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" name="pin" autocomplete="new-password" required></div>
-            <button class="btn btn-primary gate-submit" type="submit" style="width:100%;">Sign up & continue</button>
-          </form>
-        </div>`;
-      return;
+    // Keep what the person typed when the same screen is drawn again (e.g. after an error).
+    const kept = {};
+    if (gateLastStage === gateUi.stage) gate.querySelectorAll('input[name]').forEach((i) => { if (i.type !== 'checkbox' && i.name !== 'code') kept[i.name] = i.value; });
+    gateLastStage = gateUi.stage;
+    const busy = gateUi.busy ? 'disabled aria-busy="true"' : '';
+    const s = gateUi.stage;
+    let html = '';
+    if (s === 'signup') {
+      html = authShell('Create the first Main Admin account', 'This is a new system. The first account becomes the Main Admin and can add everyone else.', `
+        <form data-onsubmit="auth-signup" novalidate>
+          ${gateField('su-name', 'Your full name', '<input id="su-name" name="name" autocomplete="name" required>')}
+          ${gateField('su-mobile', 'Mobile number', '<input id="su-mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required>')}
+          ${gateField('su-email', 'Email (for password resets)', '<input id="su-email" name="email" type="email" autocomplete="email">')}
+          ${gateField('su-pw', 'Password', secretInput('su-pw', 'password', 'new-password'))}
+          ${gateField('su-pw2', 'Confirm password', secretInput('su-pw2', 'confirm', 'new-password'))}
+          ${passwordRules('su')}
+          <button class="btn btn-primary auth-submit" type="submit" ${busy}>Create account</button>
+        </form>`, { step: 'Step 1 of 2' });
+    } else if (s === 'choose') {
+      html = authShell('Choose your account', 'More than one account uses these details. Pick the one you want to use.', `
+        <div class="auth-accounts">${gateUi.choose.map((a) => `
+          <button type="button" class="auth-account" data-action="auth-choose" data-id="${esc(a.id)}" ${busy}>
+            <span class="auth-avatar">${esc(String(a.name || 'U').slice(0, 2).toUpperCase())}</span>
+            <span><strong>${esc(a.name)}</strong><small>${esc(roleLabel(a.role))}</small></span><span class="auth-chev" aria-hidden="true">›</span>
+          </button>`).join('')}</div>
+        <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`);
+    } else if (s === 'mfa') {
+      html = authShell('Enter your security code', gateUi.useRecovery ? 'Enter one of the recovery codes you saved when you set up two-factor authentication. Each code works once.' : `Open your authenticator app and enter the 6-digit code for ${esc(state.settings.businessName || 'UMA Management')}.`, `
+        <form data-onsubmit="auth-mfa" novalidate>
+          ${gateUi.useRecovery
+            ? gateField('mfa-code', 'Recovery code', '<input id="mfa-code" name="code" autocomplete="off" inputmode="numeric" placeholder="1234-5678" required>')
+            : gateField('mfa-code', '6-digit code', '<input id="mfa-code" name="code" class="auth-code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="123 456" required>')}
+          <button class="btn btn-primary auth-submit" type="submit" ${busy}>Verify and sign in</button>
+        </form>
+        <button type="button" class="btn btn-ghost auth-link" data-action="auth-recovery-toggle">${gateUi.useRecovery ? 'Use my authenticator app instead' : 'Lost your phone? Use a recovery code'}</button>
+        <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`, { step: 'Two-factor authentication' });
+    } else if (s === 'setup-password') {
+      html = authShell(gateUi.name ? `Welcome, ${gateUi.name.split(' ')[0]}` : 'Choose a password', 'Choose a strong password for your account. Don\u2019t reuse a password from another website.', `
+        <form data-onsubmit="auth-setup-password" novalidate>
+          ${gateField('sp-pw', 'New password', secretInput('sp-pw', 'password', 'new-password'))}
+          ${gateField('sp-pw2', 'Confirm new password', secretInput('sp-pw2', 'confirm', 'new-password'))}
+          ${passwordRules('sp')}
+          <button class="btn btn-primary auth-submit" type="submit" ${busy}>Save password</button>
+        </form>`, { step: gateUi.needs.includes('totp') ? 'Account setup · step 1 of 2' : 'Account setup' });
+    } else if (s === 'setup-totp') {
+      let qr = '';
+      try {
+        if (window.qrcode && gateUi.otpauth) { const q = window.qrcode(0, 'M'); q.addData(gateUi.otpauth); q.make(); qr = q.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); }
+      } catch (e) { qr = ''; }
+      const grouped = (gateUi.totpSecret || '').replace(/(.{4})/g, '$1 ').trim();
+      html = authShell('Turn on two-factor authentication', 'Admin accounts are protected by a code from an authenticator app on your phone, as well as your password.', `
+        <ol class="auth-steps">
+          <li><strong>Install an authenticator app</strong><span>Google Authenticator, Microsoft Authenticator or similar (free).</span></li>
+          <li><strong>Scan this code with the app</strong>
+            <div class="auth-qr">${qr || '<span class="auth-hint">Loading code…</span>'}</div>
+            <details class="auth-manual"><summary>Can't scan? Enter this key instead</summary><code class="auth-key">${esc(grouped)}</code></details></li>
+          <li><strong>Enter the 6-digit code the app shows</strong>
+            <form data-onsubmit="auth-setup-totp" novalidate>
+              ${gateField('st-code', '6-digit code', '<input id="st-code" name="code" class="auth-code" autocomplete="one-time-code" inputmode="numeric" maxlength="7" placeholder="123 456" required>')}
+              <button class="btn btn-primary auth-submit" type="submit" ${busy}>Turn on and continue</button>
+            </form></li>
+        </ol>`, { step: gateUi.needs.includes('password') ? 'Account setup · step 2 of 2' : 'Account setup' });
+    } else if (s === 'recovery') {
+      html = authShell('Save your recovery codes', 'If you lose your phone, each of these codes lets you sign in once. Keep them somewhere safe, like a password manager or a printed copy. They won\u2019t be shown again.', `
+        <div class="auth-recovery" id="auth-recovery-codes">${gateUi.recovery.map((c) => `<code>${esc(c)}</code>`).join('')}</div>
+        <div class="auth-row">
+          <button type="button" class="btn" data-action="auth-recovery-copy">Copy codes</button>
+          <button type="button" class="btn" data-action="auth-recovery-download">Download .txt</button>
+        </div>
+        <label class="auth-check"><input type="checkbox" id="auth-recovery-saved"> I've saved my recovery codes</label>
+        <button type="button" class="btn btn-primary auth-submit" data-action="auth-recovery-done">Continue to ${esc(state.settings.businessName || 'UMA Management')}</button>`);
+    } else if (s === 'forgot') {
+      html = authShell('Reset your password', 'Enter the mobile number, email or username for your account. If it has an email address, we\u2019ll send a 6-digit code.', `
+        <form data-onsubmit="auth-forgot" novalidate>
+          ${gateField('fg-id', 'Mobile, email or username', `<input id="fg-id" name="identifier" autocomplete="username" value="${esc(gateUi.identifier)}" required>`)}
+          <button class="btn btn-primary auth-submit" type="submit" ${busy}>Send reset code</button>
+        </form>
+        <p class="auth-hint">No email on your account? Ask your administrator to reset your login.</p>
+        <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`);
+    } else if (s === 'reset') {
+      html = authShell('Choose a new password', 'Enter the 6-digit code from the email, then your new password.', `
+        <form data-onsubmit="auth-reset" novalidate>
+          ${gateField('rs-code', 'Code from the email', '<input id="rs-code" name="code" class="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>')}
+          ${gateField('rs-pw', 'New password', secretInput('rs-pw', 'password', 'new-password'))}
+          ${gateField('rs-pw2', 'Confirm new password', secretInput('rs-pw2', 'confirm', 'new-password'))}
+          ${passwordRules('rs')}
+          <button class="btn btn-primary auth-submit" type="submit" ${busy}>Change password</button>
+        </form>
+        <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`);
+    } else {
+      html = authShell('Sign in', 'Use your mobile number, email or username.', `
+        <form data-onsubmit="auth-login" novalidate>
+          ${gateField('lg-id', 'Mobile, email or username', `<input id="lg-id" name="identifier" autocomplete="username" autocapitalize="off" spellcheck="false" value="${esc(gateUi.identifier)}" required>`)}
+          ${gateField('lg-secret', 'Password or PIN', secretInput('lg-secret', 'secret', 'current-password'))}
+          <button class="btn btn-primary auth-submit" type="submit" ${busy}>${gateUi.busy ? 'Signing in…' : 'Sign in'}</button>
+        </form>
+        <div class="auth-row auth-row-split">
+          <button type="button" class="btn btn-ghost auth-link" data-action="auth-forgot">Forgot password?</button>
+          ${state.registrationAvailable ? '<button type="button" class="btn btn-ghost auth-link" data-action="auth-register">New driver? Register</button>' : ''}
+        </div>`);
     }
-    if (gateStage === 'account' && gateCandidateStaffIds.length) {
-      const candidates = gateCandidateStaffIds
-        .map((id) => state.staff.find((s) => s.id === id && s.active !== false))
-        .filter(Boolean);
-      if (!candidates.length) { gateStage = 'mobile'; gateCandidateStaffIds = []; }
-      else {
-        gate.innerHTML = `
-          <div class="gate-card card">
-            <div class="brand" style="padding:0 0 10px;"><div class="brand-mark">UM</div><div class="brand-text">${esc(state.settings.businessName || 'UMA Management')}<small>Select account</small></div></div>
-            <h2 style="margin-bottom:6px;">Choose your account</h2>
-            <p class="helptext" style="margin-bottom:16px;">More than one active account uses this mobile number. Select the correct role before entering your PIN.</p>
-            ${gateStorageNotice()}
-            <div class="gate-account-list">${candidates.map((account) => `
-              <button type="button" class="gate-account-option" data-action="gate-select-account" data-staff-id="${esc(account.id)}">
-                <span class="gate-account-avatar">${esc(String(account.name || 'U').slice(0, 2).toUpperCase())}</span>
-                <span class="gate-account-copy"><strong>${esc(account.name || 'User')}</strong><small>${esc(String(account.role || 'staff').toUpperCase())} account</small></span>
-                <span class="gate-account-arrow">›</span>
-              </button>`).join('')}</div>
-            <button type="button" class="btn gate-back-account" data-action="gate-back">Back</button>
-          </div>`;
-        return;
-      }
+    gate.innerHTML = html;
+    Object.keys(kept).forEach((name) => { const i = gate.querySelector(`input[name="${name}"]`); if (i && kept[name]) i.value = kept[name]; });
+    const form = gate.querySelector('form'); if (form) updatePasswordRules(form);
+    const first = Array.from(gate.querySelectorAll('input:not([type=checkbox])')).find((i) => !i.value) || gate.querySelector('input:not([type=checkbox])');
+    if (first && !gateUi.busy) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
+  }
+
+  // Driver self-registration (replaced by the onboarding portal module).
+  function startRegistration() { gateReset('login', { message: 'Driver registration is not open yet.' }); renderGate(); }
+
+  async function startTotpSetup() {
+    gateUi.stage = 'setup-totp'; gateUi.totpSecret = ''; gateUi.otpauth = '';
+    renderGate();
+    loadScriptOnce('vendor/qrcode.js').catch(() => {});
+    const r = await authCall('/api/auth/setup/totp', { ticket: gateUi.ticket });
+    if (!r.ok) return authFailed(r);
+    gateUi.totpSecret = r.data.secret; gateUi.otpauth = r.data.otpauth;
+    try { await loadScriptOnce('vendor/qrcode.js'); } catch (e) {}
+    renderGate();
+  }
+
+  function authFailed(r, fallback) {
+    gateUi.busy = false;
+    if (r && r.data && r.data.restart) { gateReset('login', { error: r.data.error || 'Please sign in again.', identifier: gateUi.identifier }); return renderGate(); }
+    gateUi.error = (r && r.data && r.data.error) || fallback || 'Something went wrong. Please try again.';
+    renderGate();
+  }
+
+  /** Next step after any sign-in call. */
+  async function handleAuthResult(r) {
+    gateUi.busy = false; gateUi.error = '';
+    const d = r.data || {};
+    if (!r.ok) return authFailed(r);
+    if (d.choose) { gateUi.stage = 'choose'; gateUi.choose = d.choose; return renderGate(); }
+    if (d.mfa) { gateUi.stage = 'mfa'; gateUi.ticket = d.ticket; gateUi.name = d.name || ''; gateUi.secret = ''; return renderGate(); }
+    if (d.setup) {
+      gateUi.ticket = d.ticket; gateUi.needs = d.needs || []; gateUi.name = d.name || gateUi.name; gateUi.secret = '';
+      gateUi.message = '';
+      if (gateUi.needs.includes('password')) { gateUi.stage = 'setup-password'; return renderGate(); }
+      return startTotpSetup();
     }
-    if (gateStage === 'pin' && pinTargetStaffId) {
-      const staffMember = state.staff.find((s) => s.id === pinTargetStaffId && s.active !== false);
-      if (!staffMember) { gateStage = 'mobile'; pinTargetStaffId = null; }
-      else {
-        const dots = [0, 1, 2, 3].map((i) => `<div class="pin-dot ${i < pinBuffer.length ? 'filled' : ''}"></div>`).join('');
-        gate.innerHTML = `
-          <div class="gate-card card">
-            <div style="text-align:center;margin-bottom:6px;"><div class="avatar" style="margin:0 auto 10px;">${esc(staffMember.name.slice(0, 2).toUpperCase())}</div><h3>${esc(staffMember.name)}</h3><p class="helptext">${esc(String(staffMember.role || 'staff').charAt(0).toUpperCase() + String(staffMember.role || 'staff').slice(1))} </p><p class="helptext" style="margin-top:10px;color:var(--ink);">Enter your 4-digit PIN</p>${state.usingFallback ? '<p class="gate-account-warning">Using this phone\'s saved data. If your role looks wrong, ask your manager.</p>' : ''}</div>
-            <div class="pin-dots" aria-label="${pinBuffer.length} of 4 PIN digits entered">${dots}</div>
-            <div class="keypad" aria-label="PIN keypad">
-              ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button type="button" data-action="gate-key" data-key="${n}" aria-label="${n}">${n}</button>`).join('')}
-              <button type="button" data-action="gate-back">Back</button>
-              <button type="button" data-action="gate-key" data-key="0" aria-label="0">0</button>
-              <button type="button" data-action="gate-backspace" aria-label="Delete last digit">⌫</button>
-            </div>
-          </div>`;
-        return;
-      }
+    if (d.user) {
+      gateUi.secret = '';
+      if (d.recoveryCodes && d.recoveryCodes.length) { gateUi.stage = 'recovery'; gateUi.recovery = d.recoveryCodes; gateUi.pendingUser = d.user; return renderGate(); }
+      return enterApp(d.user);
     }
-    gate.innerHTML = `
-      <div class="gate-card card">
-        <div class="brand" style="padding:0 0 10px;"><div class="brand-mark">UM</div><div class="brand-text">${esc(state.settings.businessName || 'UMA Management')}</div></div>
-        <h2 style="margin-bottom:16px;">Sign in with your mobile number</h2>
-        ${gateStorageNotice()}
-        <form id="gate-mobile-form" data-onsubmit="gate-mobile-continue" novalidate>
-          <div class="field" style="margin-bottom:12px;"><label class="field-label" for="gate-mobile-input">Mobile number</label><input id="gate-mobile-input" type="tel" inputmode="tel" autocomplete="tel" enterkeyhint="go" autocapitalize="off" spellcheck="false" name="mobile" placeholder="0412 345 678" value="${esc(gateMobileDraft)}" aria-describedby="gate-mobile-help gate-mobile-error" required></div>
-          <p id="gate-mobile-help" class="helptext" style="margin:-4px 0 12px;">04xx xxx xxx or +61 4xx xxx xxx</p>
-          <p id="gate-mobile-error" class="gate-inline-error" role="alert" aria-live="polite" hidden></p>
-          <button class="btn btn-primary gate-submit" type="button" data-action="gate-mobile-continue" style="width:100%;">Continue</button>
+    return authFailed(r);
+  }
+
+  async function enterApp(user) {
+    state.session = sessionFromStaff(user);
+    gateReset('login', { message: '' });
+    await loadAll();
+    document.getElementById('gate').innerHTML = '';
+    document.getElementById('gate').classList.add('hidden');
+    gateSubmitting = false;
+    state.route = homeRoute(state.session.role);
+    try { history.replaceState(null, '', location.pathname + location.search + '#' + state.route); } catch (e) { location.hash = state.route; }
+    boot2();
+    startIdleTimer();
+  }
+
+  // ---- Automatic sign-out after inactivity (admin-type logins) -----------------
+  const idle = { tick: null, last: Date.now(), lastPing: Date.now(), warned: false, minutes: 0 };
+  function startIdleTimer() {
+    stopIdleTimer();
+    const m = state.session && state.session.idleMinutes;
+    if (!m) return;
+    idle.minutes = m; idle.last = Date.now(); idle.lastPing = Date.now(); idle.warned = false;
+    idle.tick = setInterval(checkIdle, 10000);
+  }
+  window.__umaOnSessionEnded = () => { if (state.session) showLoginGate({ message: 'Your session has ended. Please sign in again.', logout: false }); };
+  function stopIdleTimer() { if (idle.tick) clearInterval(idle.tick); idle.tick = null; idle.warned = false; }
+  function noteActivity() {
+    idle.last = Date.now();
+    if (idle.warned) { idle.warned = false; const w = document.getElementById('idle-warning'); if (w) w.remove(); }
+  }
+  let activityThrottle = 0;
+  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => document.addEventListener(ev, () => {
+    const now = Date.now();
+    if (now - activityThrottle > 2000) { activityThrottle = now; noteActivity(); }
+  }, { passive: true, capture: true }));
+  function checkIdle() {
+    if (!state.session || !idle.minutes) return;
+    const now = Date.now();
+    const left = idle.minutes * 60000 - (now - idle.last);
+    if (left <= 0) { showLoginGate({ message: `You were signed out after ${idle.minutes} minutes without activity, to keep your account safe.` }); return; }
+    // Keep the server session alive while the person is active but not saving anything.
+    if (idle.last > idle.lastPing && now - idle.lastPing > 4 * 60000) { idle.lastPing = now; fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' }).catch(() => {}); }
+    if (left <= 60000 && !idle.warned) {
+      idle.warned = true;
+      const div = document.createElement('div');
+      div.id = 'idle-warning'; div.className = 'idle-warning'; div.setAttribute('role', 'alertdialog');
+      div.innerHTML = '<strong>Still there?</strong><span>You\u2019ll be signed out in about a minute because of inactivity.</span><button type="button" class="btn btn-primary btn-sm" data-action="idle-stay">Stay signed in</button>';
+      document.body.appendChild(div);
+    }
+  }
+
+  // =================================================================
+  // Users & Access, Activity Log, My Account
+  // =================================================================
+  const usersUi = { loaded: false, loading: false, users: [], tab: 'all', q: '' };
+  const SUBADMIN_PERMS = {
+    'drivers.view': 'See drivers in their companies',
+    'drivers.manage': 'Add and edit drivers',
+    'onboarding.review': 'Review driver applications and ask for more information',
+    'onboarding.approve': 'Approve, reject or suspend drivers',
+    'documents.review': 'Approve or reject driver documents',
+    'records.manage': 'Daily entry, records and driver submissions',
+    'logins.manage': 'Create driver app logins',
+    'companies.edit': 'Edit their companies\u2019 contact details',
+    'reports.view': 'See reports and export them',
+  };
+  const SUBADMIN_DEFAULT = Object.keys(SUBADMIN_PERMS).filter((p) => p !== 'companies.edit');
+  const ADMIN_PERMS = {
+    'users.manage': 'Create and change user accounts and access',
+    'settings.manage': 'Change business settings',
+    'finance.view': 'See bank details, invoices and pay rates',
+  };
+  const ELEVATED = ['admin', 'subadmin', 'manager', 'staff'];
+
+  async function loadUsers(force) {
+    if (usersUi.loading || (usersUi.loaded && !force)) return;
+    usersUi.loading = true;
+    try { usersUi.users = await state.db.authUsers(); usersUi.loaded = true; }
+    catch (e) { toast(e.message, 'err'); }
+    finally { usersUi.loading = false; }
+    if (state.route === 'users') renderView();
+  }
+
+  function fmtWhen(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d)) return '—';
+    return d.toLocaleString('en-AU', { day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+  function roleBadge(role) { return `<span class="role-badge role-${esc(role)}">${esc(roleLabel(role))}</span>`; }
+  function companyNames(ids) {
+    const names = (ids || []).map((id) => (state.companies.find((c) => c.id === id) || {}).name).filter(Boolean);
+    return names.length ? names.map((n) => esc(n)).join(', ') : '<span class="muted">No companies yet</span>';
+  }
+
+  function viewUsers() {
+    if (!usersUi.loaded) { loadUsers(); return `<div class="view-header"><div><h1>Users &amp; Access</h1></div></div><div class="card"><p class="helptext">Loading users…</p></div>`; }
+    const counts = {};
+    usersUi.users.forEach((u) => { counts[u.role] = (counts[u.role] || 0) + 1; });
+    const tabs = [['all', 'All'], ['admin', 'Main Admins'], ['subadmin', 'Sub-Admins'], ['manager', 'Managers'], ['staff', 'Staff'], ['driver', 'Drivers'], ['labour', 'Labour']];
+    const q = usersUi.q.trim().toLowerCase();
+    const rows = usersUi.users
+      .filter((u) => usersUi.tab === 'all' || u.role === usersUi.tab)
+      .filter((u) => !q || `${u.name} ${u.email || ''} ${u.username || ''} ${u.mobile || ''} ${u.subcontractorName || ''}`.toLowerCase().includes(q))
+      .sort((a, b) => ELEVATED.indexOf(a.role) - ELEVATED.indexOf(b.role) || String(a.name).localeCompare(String(b.name)));
+    const sec = (u) => {
+      const s = u.security || {};
+      const bits = [];
+      if (ELEVATED.includes(u.role)) bits.push(s.mfa ? '<span class="status-dot ok">2FA on</span>' : '<span class="status-dot warn">2FA not set up</span>');
+      else bits.push(s.password ? '<span class="status-dot ok">Password</span>' : s.pin ? '<span class="status-dot">PIN</span>' : '<span class="status-dot warn">No sign-in</span>');
+      if (s.locked) bits.push('<span class="status-dot bad">Locked</span>');
+      return bits.join(' ');
+    };
+    const access = (u) => {
+      if (u.role === 'subadmin') return `${u.subcontractorName ? `<strong>${esc(u.subcontractorName)}</strong><br>` : ''}${companyNames(u.companyIds)}`;
+      if (u.role === 'staff') return esc(staffPageList(u.pages).map((id) => (NAV.find((n) => n.id === id) || {}).label || id).join(', ') || 'No pages');
+      if (u.role === 'admin') { const p = Array.isArray(u.adminPermissions) ? u.adminPermissions : Object.keys(ADMIN_PERMS); return p.length === Object.keys(ADMIN_PERMS).length ? 'Full access' : esc(p.map((k) => ADMIN_PERMS[k]).join('; ')); }
+      if (u.role === 'manager') return 'All companies (no change history)';
+      if (u.role === 'driver') return esc((state.drivers.find((d) => d.id === u.driverId) || {}).name || 'Driver app');
+      return 'Labour app';
+    };
+    const body = rows.length ? rows.map((u) => `
+      <tr class="${u.active === false ? 'row-muted' : ''}">
+        <td><div class="cell-title">${esc(u.name)}${state.session && u.id === state.session.staffId ? ' <span class="muted">(you)</span>' : ''}</div><div class="cell-sub">${esc([u.email, u.username ? '@' + u.username : '', u.mobile].filter(Boolean).join(' · '))}</div></td>
+        <td>${roleBadge(u.role)}</td>
+        <td class="cell-wrap">${access(u)}</td>
+        <td>${sec(u)}</td>
+        <td class="tnum">${fmtWhen(u.security && u.security.lastLoginAt)}</td>
+        <td>${u.active === false ? '<span class="pill pill-cancelled">Inactive</span>' : '<span class="pill pill-paid">Active</span>'}</td>
+        <td class="cell-actions"><button class="btn btn-sm" data-action="user-edit" data-id="${esc(u.id)}">Manage</button></td>
+      </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state">No users match.</div></td></tr>`;
+    return `
+      <div class="view-header">
+        <div><h1>Users &amp; Access</h1><div class="sub">Who can sign in, what they can see, and how their account is protected</div></div>
+        <div class="view-actions"><button class="btn btn-primary" data-action="user-add">Add user</button></div>
+      </div>
+      <div class="tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" class="tab ${usersUi.tab === id ? 'active' : ''}" data-action="users-tab" data-tab="${id}">${label}${id === 'all' ? '' : ` <span class="tab-count">${counts[id] || 0}</span>`}</button>`).join('')}</div>
+      <div class="toolbar"><input type="search" class="search" placeholder="Search name, email, username or mobile" value="${esc(usersUi.q)}" data-onchange="users-search" aria-label="Search users"></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Role</th><th>Access</th><th>Sign-in</th><th>Last sign-in</th><th>Status</th><th></th></tr></thead><tbody>${body}</tbody></table></div>
+      <p class="helptext" style="margin-top:12px;">Main Admins, Sub-Admins, Managers and Staff sign in with a password and an authenticator-app code. Drivers and Labour use the app logins set up on the Drivers and Labour pages.</p>`;
+  }
+
+  function userForm(u) {
+    const isNew = !u;
+    u = u || { role: 'subadmin', active: true, permissions: SUBADMIN_DEFAULT, companyIds: [] };
+    const role = u.role;
+    const perms = Array.isArray(u.permissions) ? u.permissions : SUBADMIN_DEFAULT;
+    const aperms = Array.isArray(u.adminPermissions) ? u.adminPermissions : Object.keys(ADMIN_PERMS);
+    const pages = staffPageList(u.pages);
+    const companies = state.companies.filter((c) => c.active !== false || (u.companyIds || []).includes(c.id));
+    const portal = role === 'driver' || role === 'labour';
+    return `
+      <form data-onsubmit="user-save" data-id="${isNew ? '' : esc(u.id)}" class="user-form">
+        <div class="form-grid">
+          <div class="field"><label class="field-label">Full name</label><input name="name" value="${esc(u.name || '')}" required></div>
+          <div class="field"><label class="field-label">Mobile</label><input name="mobile" type="tel" value="${esc(u.mobile || '')}"></div>
+          <div class="field"><label class="field-label">Email</label><input name="email" type="email" value="${esc(u.email || '')}" ${portal ? '' : 'placeholder="Used for the setup link and password resets"'}></div>
+          <div class="field"><label class="field-label">Username <span class="muted">(optional)</span></label><input name="username" value="${esc(u.username || '')}" autocomplete="off" pattern="[A-Za-z0-9._-]{3,40}"></div>
+        </div>
+        ${portal ? `<input type="hidden" name="role" value="${role}"><p class="helptext">${roleLabel(role)} logins are linked to their ${role === 'driver' ? 'driver' : 'labour'} record. Change their access on the ${role === 'driver' ? 'Drivers' : 'Labour'} page.</p>` : `
+        <div class="field"><label class="field-label">Role</label>
+          ${choiceGroup('role', ['admin', 'subadmin', 'manager', 'staff'], role, ['Main Admin', 'Sub-Admin', 'Manager', 'Staff'])}
+        </div>
+        <div class="role-panel" data-role-panel="subadmin" ${role === 'subadmin' ? '' : 'hidden'}>
+          <div class="field"><label class="field-label">Subcontractor business name</label><input name="subcontractorName" value="${esc(u.subcontractorName || '')}" placeholder="e.g. BrownBox Logistics"></div>
+          <div class="field"><label class="field-label">Companies this Sub-Admin manages</label>
+            ${companies.length ? `<div class="check-grid">${companies.map((c) => `<label class="check-row"><input type="checkbox" name="companyIds" value="${esc(c.id)}" ${(u.companyIds || []).includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>` : '<p class="helptext">Add companies first (Companies page).</p>'}
+            <p class="helptext">They will only ever see these companies and their drivers, documents and records. This is enforced by the server.</p></div>
+          <div class="field"><label class="field-label">What they can do</label>
+            <div class="check-list">${Object.entries(SUBADMIN_PERMS).map(([k, label]) => `<label class="check-row"><input type="checkbox" name="permissions" value="${k}" ${perms.includes(k) ? 'checked' : ''}> ${esc(label)}</label>`).join('')}</div></div>
+        </div>
+        <div class="role-panel" data-role-panel="admin" ${role === 'admin' ? '' : 'hidden'}>
+          <div class="field"><label class="field-label">Main Admin permissions</label>
+            <div class="check-list">${Object.entries(ADMIN_PERMS).map(([k, label]) => `<label class="check-row"><input type="checkbox" name="adminPermissions" value="${k}" ${aperms.includes(k) ? 'checked' : ''}> ${esc(label)}</label>`).join('')}</div>
+            <p class="helptext">Every Main Admin can see all companies, drivers and activity.</p></div>
+        </div>
+        <div class="role-panel" data-role-panel="staff" ${role === 'staff' ? '' : 'hidden'}>
+          <div class="field"><label class="field-label">Pages this Staff login can use</label>
+            <div class="check-grid">${STAFF_PAGES.map((id) => { const n = NAV.find((x) => x.id === id); return `<label class="check-row"><input type="checkbox" name="pages" value="${id}" ${pages.includes(id) ? 'checked' : ''}> ${esc(n ? n.label : id)}</label>`; }).join('')}</div></div>
+        </div>
+        <div class="role-panel" data-role-panel="manager" ${role === 'manager' ? '' : 'hidden'}><p class="helptext">Managers can see and manage all companies, drivers and records, but not logins, settings or the change history.</p></div>`}
+        ${isNew ? '<p class="helptext">After saving you\u2019ll get a secure setup link. The person opens it to choose their password and turn on two-factor authentication.</p>' : ''}
+        <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">${isNew ? 'Create user' : 'Save changes'}</button></div>
+      </form>`;
+  }
+
+  function userManagePanel(u) {
+    const me = state.session && u.id === state.session.staffId;
+    const s = u.security || {};
+    return `
+      <div class="manage-strip">
+        <div><span class="muted">Two-factor</span><strong>${ELEVATED.includes(u.role) ? (s.mfa ? 'On' : 'Not set up') : 'Not needed'}</strong></div>
+        <div><span class="muted">Sign-in</span><strong>${s.password ? 'Password' : s.pin ? 'PIN' : 'Not set up'}</strong></div>
+        <div><span class="muted">Last sign-in</span><strong>${fmtWhen(s.lastLoginAt)}</strong></div>
+        <div><span class="muted">Status</span><strong>${s.locked ? 'Locked (too many attempts)' : u.active === false ? 'Inactive' : 'Active'}</strong></div>
+      </div>
+      <div class="manage-actions">
+        <button class="btn btn-sm" data-action="user-invite" data-id="${esc(u.id)}">${s.password ? 'Send password setup link' : 'Send setup link'}</button>
+        ${ELEVATED.includes(u.role) && s.mfa && !me ? `<button class="btn btn-sm" data-action="user-reset-2fa" data-id="${esc(u.id)}">Reset two-factor</button>` : ''}
+        ${s.locked ? `<button class="btn btn-sm" data-action="user-unlock" data-id="${esc(u.id)}">Unlock</button>` : ''}
+        ${!me ? `<button class="btn btn-sm" data-action="user-signout" data-id="${esc(u.id)}">Sign out of all devices</button>` : ''}
+        ${!me ? (u.active === false ? `<button class="btn btn-sm" data-action="user-active" data-active="1" data-id="${esc(u.id)}">Reactivate</button>` : `<button class="btn btn-sm btn-danger" data-action="user-active" data-active="0" data-id="${esc(u.id)}">Deactivate</button>`) : ''}
+        ${!me ? `<button class="btn btn-sm btn-danger" data-action="user-delete" data-id="${esc(u.id)}">Delete</button>` : ''}
+      </div>`;
+  }
+
+  function showSetupLink(name, res) {
+    openModal(`
+      <div class="modal-head"><h3>Setup link for ${esc(name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <p>${res.emailed ? 'We emailed this link to them. You can also send it yourself:' : 'Send this link to them (for example by text message). It works once, for 3 days:'}</p>
+      <div class="copy-box"><input readonly value="${esc(res.link)}" id="setupLinkInput" aria-label="Setup link"><button class="btn" data-action="copy-input" data-for="setupLinkInput">Copy</button></div>
+      <p class="helptext">Anyone with this link can set the password for this account, so only send it to the right person.</p>
+      <div class="modal-actions"><button class="btn btn-primary" data-action="modal-close">Done</button></div>`);
+  }
+
+  async function userApi(path) {
+    const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || 'That did not work.');
+    return body;
+  }
+
+  // ---- Activity log ------------------------------------------------------------
+  const activityUi = { from: '', to: '', action: '', entity: '', actor: '', companyId: '', q: '', entries: null, total: 0, loading: false, open: null };
+  const ACTIVITY_ACTIONS = { create: 'Added', update: 'Changed', delete: 'Deleted', login: 'Signed in', logout: 'Signed out', login_failed: 'Failed sign-in', account_locked: 'Account locked', mfa_failed: 'Wrong 2FA code', mfa_enabled: '2FA turned on', mfa_reset: '2FA reset', password_changed: 'Password changed', password_reset: 'Password reset', password_set: 'Password set', invite_sent: 'Setup link sent', unlocked: 'Unlocked', signed_out: 'Signed out of devices', recovery_code_used: 'Recovery code used', approve: 'Approved', reject: 'Rejected', request_info: 'More info requested', suspend: 'Suspended', submit: 'Submitted', upload: 'Uploaded', data_update: 'System update' };
+  async function loadActivity() {
+    activityUi.loading = true;
+    const p = new URLSearchParams();
+    ['from', 'to', 'action', 'entity', 'actor', 'companyId', 'q'].forEach((k) => { if (activityUi[k]) p.set(k, activityUi[k]); });
+    try {
+      const r = await fetch('/api/activity?' + p.toString());
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || 'Could not load the activity log.');
+      activityUi.entries = body.entries; activityUi.total = body.total; activityUi.from = body.from; activityUi.to = body.to;
+    } catch (e) { toast(e.message, 'err'); activityUi.entries = activityUi.entries || []; }
+    finally { activityUi.loading = false; }
+    if (state.route === 'activity') renderView();
+  }
+  function viewActivity() {
+    if (activityUi.entries === null) { if (!activityUi.loading) loadActivity(); return `<div class="view-header"><div><h1>Activity Log</h1></div></div><div class="card"><p class="helptext">Loading activity…</p></div>`; }
+    const people = state.staff.filter((s) => ELEVATED.includes(s.role) || s.role === 'driver');
+    const rows = activityUi.entries.map((e) => `
+      <tr class="${/failed|locked/.test(e.action) ? 'row-alert' : ''}">
+        <td class="tnum nowrap">${fmtWhen(e.at)}</td>
+        <td><div class="cell-title">${esc(e.actorName)}</div><div class="cell-sub">${esc(roleLabel(e.actorRole) || '')}</div></td>
+        <td><span class="act-tag act-${esc(e.action)}">${esc(ACTIVITY_ACTIONS[e.action] || e.action)}</span></td>
+        <td class="cell-wrap">${esc(e.summary)}${e.changes && e.changes.length ? ` <button class="link-btn" data-action="activity-open" data-id="${esc(e.id)}">${activityUi.open === e.id ? 'Hide' : 'Details'}</button>` : ''}
+          ${activityUi.open === e.id ? `<table class="mini-diff"><tr><th>Field</th><th>Before</th><th>After</th></tr>${e.changes.map((c) => `<tr><td>${esc(c.field)}</td><td>${esc(c.from == null ? '—' : typeof c.from === 'string' ? c.from : JSON.stringify(c.from))}</td><td>${esc(c.to == null ? '—' : typeof c.to === 'string' ? c.to : JSON.stringify(c.to))}</td></tr>`).join('')}</table>` : ''}</td>
+        <td class="muted nowrap">${esc(e.ip || '')}</td>
+      </tr>`).join('');
+    return `
+      <div class="view-header">
+        <div><h1>Activity Log</h1><div class="sub">Every sign-in, change, approval and document update — who did it and when</div></div>
+        <div class="view-actions"><button class="btn" data-action="activity-export">Export CSV</button></div>
+      </div>
+      <form class="filter-bar" data-onsubmit="activity-filter">
+        <label>From<input type="date" name="from" value="${esc(activityUi.from)}"></label>
+        <label>To<input type="date" name="to" value="${esc(activityUi.to)}"></label>
+        <label>Type<select name="action"><option value="">All types</option>${Object.entries(ACTIVITY_ACTIONS).map(([k, v]) => `<option value="${k}" ${activityUi.action === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+        <label>Person<select name="actor"><option value="">Anyone</option>${people.map((s) => `<option value="${esc(s.id)}" ${activityUi.actor === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+        ${state.companies.length ? `<label>Company<select name="companyId"><option value="">All</option>${state.companies.map((c) => `<option value="${esc(c.id)}" ${activityUi.companyId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : ''}
+        <label class="grow">Search<input type="search" name="q" value="${esc(activityUi.q)}" placeholder="Name, driver, document…"></label>
+        <button class="btn btn-primary" type="submit">Apply</button>
+      </form>
+      <p class="helptext">${activityUi.total} ${activityUi.total === 1 ? 'entry' : 'entries'}${activityUi.total > activityUi.entries.length ? ` (showing the newest ${activityUi.entries.length})` : ''}</p>
+      <div class="table-wrap"><table class="data"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th><th>From IP</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5"><div class="empty-state">Nothing recorded for these filters.</div></td></tr>'}</tbody></table></div>`;
+  }
+
+  // ---- My account ----------------------------------------------------------------
+  function viewAccount() {
+    const s = state.session || {};
+    const elevated = ELEVATED.includes(s.role);
+    return `
+      <div class="view-header"><div><h1>My Account</h1><div class="sub">Your details and sign-in security</div></div></div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Your details</h3>
+          <dl class="kv">
+            <dt>Name</dt><dd>${esc(s.name || '')}</dd>
+            <dt>Role</dt><dd>${roleBadge(s.role)}${s.subcontractorName ? ` · ${esc(s.subcontractorName)}` : ''}</dd>
+            ${s.email ? `<dt>Email</dt><dd>${esc(s.email)}</dd>` : ''}
+            ${s.username ? `<dt>Username</dt><dd>@${esc(s.username)}</dd>` : ''}
+            ${s.mobile ? `<dt>Mobile</dt><dd>${esc(s.mobile)}</dd>` : ''}
+            ${s.role === 'subadmin' ? `<dt>Companies</dt><dd>${companyNames(s.companyIds)}</dd>` : ''}
+          </dl>
+          <p class="helptext">To change these details, ask a Main Admin.</p>
+        </div>
+        <div class="card">
+          <h3>Security</h3>
+          <dl class="kv">
+            <dt>Password</dt><dd>${s.hasPassword ? 'Set' : 'Not set (you sign in with a PIN)'}</dd>
+            ${elevated ? `<dt>Two-factor</dt><dd>${s.mfaEnabled ? '<span class="status-dot ok">On — authenticator app</span>' : '<span class="status-dot warn">Not set up</span>'}</dd>` : ''}
+            ${s.idleMinutes ? `<dt>Auto sign-out</dt><dd>After ${s.idleMinutes} minutes without activity</dd>` : ''}
+          </dl>
+          <div class="manage-actions">
+            ${elevated && s.mfaEnabled ? '<button class="btn btn-sm" data-action="account-recovery">Make new recovery codes</button>' : ''}
+            <button class="btn btn-sm" data-action="switch-user">Sign out</button>
+          </div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:16px;max-width:560px;">
+        <h3>${s.hasPassword ? 'Change password' : 'Set a password'}</h3>
+        <form data-onsubmit="account-password" autocomplete="off">
+          <div class="field"><label class="field-label">${s.hasPassword ? 'Current password' : 'Current PIN'}</label><input name="current" type="password" autocomplete="current-password" required></div>
+          <div class="field"><label class="field-label">New password</label><input name="password" type="password" autocomplete="new-password" required></div>
+          <div class="field"><label class="field-label">Confirm new password</label><input name="confirm" type="password" autocomplete="new-password" required></div>
+          <p class="helptext">At least 10 characters, using three of: lower-case letters, capitals, numbers and symbols. Changing it signs you out on your other devices.</p>
+          <div class="modal-actions" style="justify-content:flex-start;"><button class="btn btn-primary" type="submit">${s.hasPassword ? 'Change password' : 'Set password'}</button></div>
         </form>
       </div>`;
   }
 
-  async function checkPin() {
-    if (gateSubmitting) return;
-    const staffMember = state.staff.find((s) => s.id === pinTargetStaffId && s.active !== false);
-    if (!staffMember || pinBuffer.length !== 4) return;
-    gateSubmitting = true;
-    try {
-      let authenticated = null;
-      if (state.remoteDb) {
-        const result = await state.db.verifyPin(staffMember.id, pinBuffer);
-        authenticated = result.user;
-      } else if (pinBuffer === String(staffMember.pin)) {
-        authenticated = staffMember;
+  const USER_ACTIONS = {
+    'users-tab': (el) => { usersUi.tab = el.dataset.tab; renderView(); },
+    'user-add': () => openModal(`<div class="modal-head"><h3>Add user</h3><button data-action="modal-close" aria-label="Close">✕</button></div>${userForm(null)}`, { wide: true }),
+    'user-edit': (el) => {
+      const u = usersUi.users.find((x) => x.id === el.dataset.id);
+      if (!u) return;
+      openModal(`<div class="modal-head"><h3>${esc(u.name)} <span class="muted">· ${esc(roleLabel(u.role))}</span></h3><button data-action="modal-close" aria-label="Close">✕</button></div>${userManagePanel(u)}<hr class="sep">${userForm(u)}`, { wide: true });
+    },
+    'user-invite': async (el) => {
+      const u = usersUi.users.find((x) => x.id === el.dataset.id);
+      try { showSetupLink(u ? u.name : 'this user', await userApi(`/api/users/${encodeURIComponent(el.dataset.id)}/invite`)); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+    'user-reset-2fa': async (el) => {
+      if (!await confirmDialog('Reset two-factor authentication for this user? They will set it up again next time they sign in.', { okLabel: 'Reset two-factor', danger: true })) return;
+      try { await userApi(`/api/users/${encodeURIComponent(el.dataset.id)}/reset-2fa`); toast('Two-factor reset. They\u2019ll set it up at their next sign-in.', 'ok'); closeModal(); loadUsers(true); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+    'user-unlock': async (el) => {
+      try { await userApi(`/api/users/${encodeURIComponent(el.dataset.id)}/unlock`); toast('Login unlocked.', 'ok'); closeModal(); loadUsers(true); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+    'user-signout': async (el) => {
+      try { await userApi(`/api/users/${encodeURIComponent(el.dataset.id)}/sessions`); toast('Signed out of all devices.', 'ok'); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+    'user-active': async (el) => {
+      const active = el.dataset.active === '1';
+      if (!active && !await confirmDialog('Deactivate this user? They will be signed out and can\u2019t sign in until reactivated.', { okLabel: 'Deactivate', danger: true })) return;
+      try { await state.db.doc('staff/' + el.dataset.id).update({ active }); toast(active ? 'User reactivated.' : 'User deactivated.', 'ok'); closeModal(); await loadStaff(); loadUsers(true); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+    'user-delete': async (el) => {
+      const u = usersUi.users.find((x) => x.id === el.dataset.id);
+      if (!await confirmDialog(`Delete ${u ? u.name : 'this user'}'s login? This can\u2019t be undone. Their past activity stays in the log.`, { okLabel: 'Delete login', danger: true })) return;
+      try { await state.db.doc('staff/' + el.dataset.id).delete(); toast('Login deleted.', 'ok'); closeModal(); await loadStaff(); loadUsers(true); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+    'copy-input': async (el) => {
+      const input = document.getElementById(el.dataset.for);
+      if (!input) return;
+      try { await navigator.clipboard.writeText(input.value); toast('Copied.', 'ok'); } catch (e) { input.select(); toast('Press Ctrl+C (or long-press) to copy.', 'ok'); }
+    },
+    'activity-open': (el) => { activityUi.open = activityUi.open === el.dataset.id ? null : el.dataset.id; renderView(); },
+    'activity-export': () => {
+      const rows = [['When', 'Who', 'Role', 'Type', 'Details', 'IP']].concat((activityUi.entries || []).map((e) => [e.at, e.actorName, roleLabel(e.actorRole), ACTIVITY_ACTIONS[e.action] || e.action, e.summary, e.ip || '']));
+      const csv = rows.map((r) => r.map((v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
+      a.download = `activity-${activityUi.from}-to-${activityUi.to}.csv`;
+      document.body.appendChild(a); a.click(); a.remove();
+    },
+    'account-recovery': () => openModal(`
+      <div class="modal-head"><h3>New recovery codes</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <form data-onsubmit="account-recovery">
+        <p>Your old recovery codes will stop working.</p>
+        <div class="field"><label class="field-label">Your password</label><input name="password" type="password" autocomplete="current-password" required></div>
+        <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">Make new codes</button></div>
+      </form>`),
+  };
+  const USER_SUBMITS = {
+    'user-save': async (form) => {
+      const fd = new FormData(form);
+      const id = form.dataset.id;
+      const role = String(fd.get('role') || 'staff');
+      const data = {
+        name: String(fd.get('name') || '').trim(), mobile: normalizeMobile(fd.get('mobile') || ''), email: String(fd.get('email') || '').trim().toLowerCase(),
+        username: String(fd.get('username') || '').trim().toLowerCase(), role,
+      };
+      if (!data.name) { toast('Enter their name.', 'err'); return; }
+      if (!data.email && !data.mobile && !data.username) { toast('Add an email, mobile or username so they can sign in.', 'err'); return; }
+      if (role === 'subadmin') {
+        data.companyIds = fd.getAll('companyIds').map(String);
+        data.permissions = fd.getAll('permissions').map(String);
+        data.subcontractorName = String(fd.get('subcontractorName') || '').trim();
       }
-      if (authenticated) {
-        state.session = sessionFromStaff(authenticated);
-        if (!state.remoteDb) persistSession(state.session);
-        pinBuffer = ''; pinTargetStaffId = null; gateCandidateStaffIds = []; gateStage = 'mobile'; gateMobileDraft = '';
-        await loadAll();
-        document.getElementById('gate').innerHTML = ''; document.getElementById('gate').classList.add('hidden');
-        gateSubmitting = false;
-        state.route = 'dashboard';
-        try { history.replaceState(null, '', location.pathname + location.search + '#dashboard'); } catch (e) { location.hash = 'dashboard'; }
-        boot2();
-      } else {
-        toast('Incorrect PIN', 'err');
-        pinBuffer = '';
-        gateSubmitting = false;
-        renderGate();
-      }
-    } catch (error) {
-      console.error('UMA PIN verification failed:', error);
-      toast(error && error.message ? error.message : 'PIN verification failed. Please try again.', 'err');
-      pinBuffer = '';
-      gateSubmitting = false;
-      renderGate();
-    }
-  }
+      if (role === 'admin') data.adminPermissions = fd.getAll('adminPermissions').map(String);
+      if (role === 'staff') data.pages = fd.getAll('pages').map(String);
+      try {
+        if (id) {
+          await state.db.doc('staff/' + id).update(data);
+          toast('Saved.', 'ok'); closeModal();
+        } else {
+          data.active = true; data.createdAt = new Date().toISOString();
+          const ref = await state.db.collection('staff').add(data);
+          closeModal();
+          showSetupLink(data.name, await userApi(`/api/users/${encodeURIComponent(ref.id)}/invite`));
+        }
+        await loadStaff(); loadUsers(true);
+      } catch (e) { toast(e.message, 'err'); }
+    },
+    'activity-filter': (form) => {
+      const fd = new FormData(form);
+      ['from', 'to', 'action', 'actor', 'companyId', 'q'].forEach((k) => { activityUi[k] = String(fd.get(k) || ''); });
+      activityUi.entries = activityUi.entries || [];
+      loadActivity();
+    },
+    'account-password': async (form) => {
+      const fd = new FormData(form);
+      if (fd.get('password') !== fd.get('confirm')) { toast('The two new passwords don\u2019t match.', 'err'); return; }
+      const r = await authCall('/api/auth/password', { current: fd.get('current'), password: fd.get('password') });
+      if (!r.ok) { toast(r.data.error || 'Could not change the password.', 'err'); return; }
+      state.session.hasPassword = true; form.reset(); toast('Password changed. Other devices have been signed out.', 'ok'); renderView();
+    },
+    'account-recovery': async (form) => {
+      const r = await authCall('/api/auth/recovery-codes', { password: new FormData(form).get('password') });
+      if (!r.ok) { toast(r.data.error || 'That did not work.', 'err'); return; }
+      openModal(`<div class="modal-head"><h3>Your new recovery codes</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+        <p>Each code signs you in once if you lose your phone. Save them now — they won\u2019t be shown again.</p>
+        <div class="auth-recovery">${r.data.recoveryCodes.map((c) => `<code>${esc(c)}</code>`).join('')}</div>
+        <div class="modal-actions"><button class="btn btn-primary" data-action="modal-close">I\u2019ve saved them</button></div>`);
+    },
+  };
+  const USER_CHANGES = {
+    'users-search': (el) => { usersUi.q = el.value; renderView(); },
+  };
+
+  // Show the options for the chosen role in the user form.
+  document.addEventListener('change', (e) => {
+    const f = e.target && e.target.closest && e.target.closest('.user-form');
+    if (!f || e.target.name !== 'role') return;
+    f.querySelectorAll('[data-role-panel]').forEach((p) => { p.hidden = p.dataset.rolePanel !== e.target.value; });
+  });
 
   // ---------------------------------------------------------------
   // View router
   // ---------------------------------------------------------------
   const VIEWS = {
+    users: viewUsers, activity: viewActivity, account: viewAccount,
     dashboard: viewDashboard, entry: viewEntry, records: viewRecords, drivers: viewDrivers, companies: viewCompanies,
     summary: viewSummary, payments: viewPayments, export: viewExport, settings: viewSettings,
     labour: () => viewLabour(),
@@ -5087,73 +5604,59 @@
       if (switchingUser) return;
       switchingUser = true;
       try {
-        const ok = await confirmDialog('Switch to a different account? Your current session will be closed.', { okLabel: 'Switch account' });
-        if (!ok) return;
-        // Close the current role immediately, even if a data refresh later
-        // encounters a network error. Then refresh account/role data in place.
-        // Do not reload: reloads can restore an old hash or cached role.
-        showLoginGate();
-        try {
-          await loadAll();
-          renderGate();
-          const mobileInput = document.querySelector('#gate input[name="mobile"]');
-          if (mobileInput) mobileInput.focus();
-        } catch (refreshError) {
-          console.warn('UMA could not refresh data while switching accounts:', refreshError);
-          toast('You are signed out. The account list could not be refreshed; check your connection and reload.', 'err');
-        }
-      } catch (err) {
-        console.error('UMA account switch failed:', err);
-        toast('Could not switch accounts. Please try again.', 'err');
-      } finally {
-        switchingUser = false;
-      }
+        const ok = await confirmDialog('Sign out of this account?', { okLabel: 'Sign out' });
+        if (ok) showLoginGate({ message: 'You have signed out.' });
+      } finally { switchingUser = false; }
     },
     'modal-backdrop': (el, e) => { if (e.target === el) closeModal(); },
     'modal-close': () => closeModal(),
     'confirm-yes': () => window.__confirmResolve && window.__confirmResolve(true),
     'confirm-no': () => window.__confirmResolve && window.__confirmResolve(false),
 
-    // Gate
-    'gate-mobile-continue': async (el) => {
-      const form = el.closest('form[data-onsubmit="gate-mobile-continue"]');
-      if (!form || gateSubmitting || form.dataset.submitting === 'true') return;
-      form.dataset.submitting = 'true';
-      const button = el;
-      const originalText = button.textContent;
-      button.disabled = true;
-      button.setAttribute('aria-busy', 'true');
-      button.textContent = 'Checking number…';
-      try {
-        await SUBMIT_HANDLERS['gate-mobile-continue'](form);
-      } catch (err) {
-        console.error('UMA mobile login failed:', err);
-        showGateError(err && err.message ? err.message : 'Unable to check this mobile number. Please try again.');
-      } finally {
-        if (button.isConnected) {
-          button.disabled = false;
-          button.removeAttribute('aria-busy');
-          button.textContent = originalText || 'Continue';
-        }
-        if (form.isConnected) delete form.dataset.submitting;
-      }
+    // Sign-in screens
+    'auth-toggle-secret': (el) => {
+      const input = document.getElementById(el.dataset.for);
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      el.textContent = show ? 'Hide' : 'Show';
+      el.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
     },
-    'gate-back': () => { pinTargetStaffId = null; gateCandidateStaffIds = []; pinBuffer = ''; gateStage = 'mobile'; renderGate(); },
-    'gate-select-account': (el) => {
-      const chosen = state.staff.find((s) => s.id === el.dataset.staffId && s.active !== false);
-      if (!chosen || !gateCandidateStaffIds.includes(chosen.id)) { toast('That account is no longer available. Please try again.', 'err'); gateStage = 'mobile'; renderGate(); return; }
-      pinTargetStaffId = chosen.id;
-      pinBuffer = '';
-      gateStage = 'pin';
-      renderGate();
+    'auth-choose': async (el) => {
+      gateUi.busy = true; renderGate();
+      handleAuthResult(await authCall('/api/auth/login', { identifier: gateUi.identifier, secret: gateUi.secret, staffId: el.dataset.id }));
     },
-    'gate-key': (el) => {
-      if (gateSubmitting || pinBuffer.length >= 4 || !/^[0-9]$/.test(el.dataset.key || '')) return;
-      pinBuffer += el.dataset.key;
-      renderGate();
-      if (pinBuffer.length === 4) checkPin();
+    'auth-back': () => { gateReset('login', { identifier: gateUi.identifier }); renderGate(); },
+    'auth-forgot': () => {
+      const typed = document.getElementById('lg-id');
+      if (typed && typed.value.trim()) gateUi.identifier = typed.value.trim();
+      gateReset('forgot', { identifier: gateUi.identifier }); renderGate();
     },
-    'gate-backspace': () => { pinBuffer = pinBuffer.slice(0, -1); renderGate(); },
+    'auth-register': () => { location.hash = 'register'; startRegistration(); },
+    'auth-recovery-toggle': () => { gateUi.useRecovery = !gateUi.useRecovery; gateUi.error = ''; renderGate(); },
+    'auth-recovery-copy': async () => {
+      try { await navigator.clipboard.writeText(gateUi.recovery.join('\n')); toast('Recovery codes copied.', 'ok'); }
+      catch (e) { toast('Copy did not work here. Select the codes and copy them, or download them.', 'err'); }
+    },
+    'auth-recovery-download': () => {
+      const text = `${state.settings.businessName || 'UMA Management'} — recovery codes\nEach code signs you in once if you lose your authenticator app.\nCreated ${new Date().toLocaleString('en-AU')}\n\n${gateUi.recovery.join('\n')}\n`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+      a.download = 'uma-recovery-codes.txt';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    },
+    'auth-recovery-done': () => {
+      const box = document.getElementById('auth-recovery-saved');
+      if (!box || !box.checked) { gateUi.error = 'Tick the box once you\u2019ve saved your recovery codes.'; renderGate(); return; }
+      const user = gateUi.pendingUser;
+      if (user) enterApp(user);
+    },
+    'idle-stay': () => {
+      noteActivity();
+      idle.lastPing = Date.now();
+      fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' }).then((r) => { if (r.status === 401) showLoginGate({ message: 'Your session had already ended. Please sign in again.' }); }).catch(() => {});
+    },
 
     // Entry
     'entry-save-all': async () => {
@@ -5781,74 +6284,66 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
         renderView(); toast(`Added as stop ${bestAt + 1}.`, 'ok');
       } catch (e) { toast(e.message, 'err'); }
     },
-    'gate-signup-admin': async (form) => {
+    'auth-login': async (form) => {
       const fd = new FormData(form);
-      const name = String(fd.get('name') || '').trim();
-      const mobileInput = String(fd.get('mobile') || '').trim();
-      const mobile = normalizeMobile(mobileInput);
-      const pin = String(fd.get('pin') || '').trim();
-      if (!name) { toast('Enter your name.', 'err'); return; }
-      if (mobile.length < 8 || mobile.length > 15) { toast('Enter a valid mobile number.', 'err'); return; }
-      if (!/^[0-9]{4}$/.test(pin)) { toast('Your PIN must be exactly 4 digits.', 'err'); return; }
-      if (state.remoteDb) {
-        const result = await state.db.authSignup(name, mobile, pin);
-        state.session = sessionFromStaff(result.user);
-        await loadAll();
-      } else {
-        const ref = await state.db.collection('staff').add({ name, mobile, pin, role: 'admin', active: true, createdAt: new Date().toISOString() });
-        await loadStaff();
-        state.session = { staffId: ref.id, name, role: 'admin' };
-        persistSession(state.session);
-      }
-      document.getElementById('gate').innerHTML = ''; document.getElementById('gate').classList.add('hidden');
-      boot2();
+      const identifier = String(fd.get('identifier') || '').trim();
+      const secret = String(fd.get('secret') || '');
+      gateUi.identifier = identifier; gateUi.message = '';
+      if (!identifier || !secret) { gateUi.error = 'Enter your mobile, email or username and your password.'; return renderGate(); }
+      gateUi.secret = secret; gateUi.busy = true; gateUi.error = ''; renderGate();
+      try { handleAuthResult(await authCall('/api/auth/login', { identifier, secret })); }
+      catch (e) { authFailed(null, 'Could not reach the server. Check your connection and try again.'); }
     },
-    'gate-mobile-continue': async (form) => {
-      if (gateSubmitting) return;
-      gateSubmitting = true;
-      clearGateError();
-      try {
-        const fd = new FormData(form);
-        const rawMobile = String(fd.get('mobile') || '').trim();
-        const mobile = normalizeMobile(rawMobile);
-        gateMobileDraft = rawMobile;
-        if (mobile.length < 8 || mobile.length > 15) {
-          showGateError('Enter a mobile number like 0412 345 678.');
-          return;
-        }
-
-        // In shared mode, look up only accounts matching this mobile number.
-        // In local preview mode, retain the original per-device lookup.
-        let matches;
-        if (state.remoteDb) {
-          matches = await state.db.lookupStaff(mobile);
-          state.staff = matches;
-        } else {
-          await loadStaff();
-          matches = state.staff.filter((account) => account.active !== false
-            && normalizeMobile(account.mobile) === mobile);
-        }
-
-        if (!matches.length) {
-          showGateError(state.usingFallback
-            ? 'No account uses this number on this phone. Ask your manager to check your login — don\'t create a new one.'
-            : 'No account uses this number. Check it with your manager.');
-          return;
-        }
-
-        gateCandidateStaffIds = matches.map((account) => account.id);
-        pinBuffer = '';
-        if (matches.length > 1) {
-          pinTargetStaffId = null;
-          gateStage = 'account';
-        } else {
-          pinTargetStaffId = matches[0].id;
-          gateStage = 'pin';
-        }
-        renderGate();
-      } finally {
-        gateSubmitting = false;
-      }
+    'auth-mfa': async (form) => {
+      const code = String(new FormData(form).get('code') || '').replace(/\s+/g, '');
+      if (!code) { gateUi.error = 'Enter the code.'; return renderGate(); }
+      gateUi.busy = true; gateUi.error = ''; renderGate();
+      handleAuthResult(await authCall('/api/auth/mfa', { ticket: gateUi.ticket, code }));
+    },
+    'auth-setup-password': async (form) => {
+      const fd = new FormData(form);
+      const password = String(fd.get('password') || ''), confirm = String(fd.get('confirm') || '');
+      if (password !== confirm) { gateUi.error = 'The two passwords don\u2019t match.'; return renderGate(); }
+      gateUi.busy = true; gateUi.error = ''; renderGate();
+      const r = await authCall('/api/auth/setup/password', { ticket: gateUi.ticket, password });
+      if (!r.ok) return authFailed(r);
+      if (r.data.user) return handleAuthResult(r);
+      if (r.data.ticket) gateUi.ticket = r.data.ticket;
+      gateUi.busy = false;
+      if ((r.data.needs || []).includes('totp')) return startTotpSetup();
+      gateReset('login', { identifier: gateUi.identifier, message: 'Password saved. Sign in with your new password.' });
+      renderGate();
+    },
+    'auth-setup-totp': async (form) => {
+      const code = String(new FormData(form).get('code') || '').replace(/\s+/g, '');
+      if (!/^\d{6}$/.test(code)) { gateUi.error = 'Enter the 6-digit code from your app.'; return renderGate(); }
+      gateUi.busy = true; gateUi.error = ''; renderGate();
+      handleAuthResult(await authCall('/api/auth/setup/totp/confirm', { ticket: gateUi.ticket, code }));
+    },
+    'auth-forgot': async (form) => {
+      const identifier = String(new FormData(form).get('identifier') || '').trim();
+      if (!identifier) { gateUi.error = 'Enter your mobile, email or username.'; return renderGate(); }
+      gateUi.identifier = identifier; gateUi.busy = true; gateUi.error = ''; renderGate();
+      const r = await authCall('/api/auth/reset/request', { identifier });
+      gateReset('reset', { identifier, message: (r.data && r.data.message) || 'If that account has an email address, a code is on its way.' });
+      renderGate();
+    },
+    'auth-reset': async (form) => {
+      const fd = new FormData(form);
+      const password = String(fd.get('password') || ''), confirm = String(fd.get('confirm') || '');
+      if (password !== confirm) { gateUi.error = 'The two passwords don\u2019t match.'; return renderGate(); }
+      gateUi.busy = true; gateUi.error = ''; renderGate();
+      const r = await authCall('/api/auth/reset/confirm', { identifier: gateUi.identifier, code: String(fd.get('code') || ''), password });
+      if (!r.ok) return authFailed(r);
+      gateReset('login', { identifier: gateUi.identifier, message: 'Password changed. Sign in with your new password.' });
+      renderGate();
+    },
+    'auth-signup': async (form) => {
+      const fd = new FormData(form);
+      const password = String(fd.get('password') || ''), confirm = String(fd.get('confirm') || '');
+      if (password !== confirm) { gateUi.error = 'The two passwords don\u2019t match.'; return renderGate(); }
+      gateUi.busy = true; gateUi.error = ''; renderGate();
+      handleAuthResult(await authCall('/api/auth/signup', { name: String(fd.get('name') || ''), mobile: String(fd.get('mobile') || ''), email: String(fd.get('email') || ''), password }));
     },
     'rec-save-edit': async (form) => {
       const fd = new FormData(form);
@@ -5860,7 +6355,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       const typedDriverName = (fd.get('driverName') || '').trim();
       const existingDriver = driverByNameLoose(typedDriverName);
       if (!existingDriver && typedDriverName) {
-        await state.db.collection('drivers').add({ name: typedDriverName, vehicleType: fd.get('vehicle') || 'Car', active: true, createdAt: new Date().toISOString() });
+        await state.db.collection('drivers').add({ name: typedDriverName, vehicleType: fd.get('vehicle') || 'Car', active: true, companyIds: companyIdsForNewDriver(fd.get('companyName')), createdAt: new Date().toISOString() });
         await loadDrivers();
       }
       const finalDriverName = existingDriver ? existingDriver.name : typedDriverName;
@@ -5882,7 +6377,8 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     'driver-save': async (form) => {
       const fd = new FormData(form);
       const id = form.dataset.id;
-      const data = { name: fd.get('name').trim(), vehicleType: fd.get('vehicleType') };
+      const data = { name: fd.get('name').trim(), vehicleType: fd.get('vehicleType'), companyIds: fd.getAll('companyIds').map(String) };
+      if (state.session.role === 'subadmin' && !data.companyIds.length) { toast('Choose at least one of your companies.', 'err'); return; }
       if (id) await state.db.doc('drivers/' + id).update(data);
       else await state.db.collection('drivers').add(Object.assign({ active: true, createdAt: new Date().toISOString() }, data));
       await loadDrivers(); closeModal(); toast('Driver saved.', 'ok'); renderView();
@@ -6149,6 +6645,9 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     const fn = CHANGE_HANDLERS[el.dataset.onchange];
     if (fn) fn(el, e);
   });
+  Object.assign(ACTIONS, USER_ACTIONS);
+  Object.assign(SUBMIT_HANDLERS, USER_SUBMITS);
+  Object.assign(CHANGE_HANDLERS, USER_CHANGES);
   // Remember the Start/Finish choices on an unfinished route too.
   ['input', 'change'].forEach((type) => document.addEventListener(type, (e) => {
     const f = e.target && e.target.closest && e.target.closest('form[data-onsubmit="route-plan"]');
@@ -6157,7 +6656,8 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     saveRouteDraftSoon();
   }));
   document.addEventListener('input', (e) => {
-    if (e.target && e.target.id === 'gate-mobile-input') clearGateError();
+    const f = e.target && e.target.closest && e.target.closest('#gate form');
+    if (f) updatePasswordRules(f);
   });
   document.addEventListener('submit', async (e) => {
     const form = e.target && e.target.closest ? e.target.closest('[data-onsubmit]') : null;
@@ -6224,49 +6724,53 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
 
   async function boot() {
     await initDb();
-    if (state.remoteDb) {
-      try {
-        const status = await state.db.authStatus();
-        state.accountSetupRequired = !status.hasAccounts;
-        const result = await state.db.authMe();
-        state.session = sessionFromStaff(result.user);
-        await loadAll();
-        document.getElementById('gate').innerHTML = '';
-        document.getElementById('gate').classList.add('hidden');
-        boot2();
-      } catch (error) {
-        // A 401 is the normal signed-out state. Other errors are surfaced and
-        // must never cause this browser to create a second local database.
-        if (error && /Sign in required|401/i.test(error.message || '')) {
-          state.session = null;
-          state.staff = [];
-          document.getElementById('shell').classList.add('hidden');
-          document.getElementById('gate').classList.remove('hidden');
-          renderGate();
-        } else {
-          console.error('UMA shared database startup failed:', error);
-          document.getElementById('shell').classList.add('hidden');
-          document.getElementById('gate').classList.remove('hidden');
-          document.getElementById('gate').innerHTML = `<div class="gate-card card"><h2>Shared database unavailable</h2><p class="helptext">UMA Management could not connect to the server. Please check your connection, or contact the administrator if this keeps happening.</p><button class="btn btn-primary gate-submit" type="button" id="gateRetry">Retry connection</button></div>`;
-          document.getElementById('gateRetry').addEventListener('click', () => location.reload());
-        }
-      }
-    } else {
+    if (!state.remoteDb) {
+      document.getElementById('shell').classList.add('hidden');
+      document.getElementById('gate').classList.remove('hidden');
+      document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Can’t reach the server</h1><p class="auth-sub">UMA Management couldn’t connect. Check your internet connection, then try again.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
+      document.getElementById('gateRetry').addEventListener('click', () => location.reload());
+      return;
+    }
+    // An invite / setup link: #setup=<token>
+    const setupToken = (location.hash.match(/^#setup=([^&]+)/) || [])[1];
+    if (setupToken) {
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      document.getElementById('shell').classList.add('hidden');
+      document.getElementById('gate').classList.remove('hidden');
+      const token = decodeURIComponent(setupToken);
+      const r = await authCall('/api/auth/setup', { ticket: token });
+      if (!r.ok) { gateReset('login', { error: r.data.error || 'This link has expired. Ask your administrator for a new one.' }); renderGate(); return; }
+      gateReset(r.data.needs.includes('password') ? 'setup-password' : 'setup-totp', { ticket: token, needs: r.data.needs, name: r.data.name || '' });
+      if (gateUi.stage === 'setup-totp') startTotpSetup(); else renderGate();
+      return;
+    }
+    try {
+      const status = await state.db.authStatus();
+      state.accountSetupRequired = !status.hasAccounts;
+      state.registrationAvailable = !!status.registrationOpen;
+      const result = await state.db.authMe();
+      state.session = sessionFromStaff(result.user);
       await loadAll();
-      let restored = null;
-      try { restored = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) {}
-      const savedStaff = restored && state.staff.find((s) => s.id === restored.staffId && s.active !== false);
-      if (savedStaff) {
-        state.session = sessionFromStaff(savedStaff);
-        persistSession(state.session);
-        document.getElementById('gate').innerHTML = '';
-        document.getElementById('gate').classList.add('hidden');
-        boot2();
-      } else {
-        clearPersistedSession();
+      document.getElementById('gate').innerHTML = '';
+      document.getElementById('gate').classList.add('hidden');
+      boot2();
+      startIdleTimer();
+    } catch (error) {
+      // A 401 is the normal signed-out state. Other errors are shown, never hidden.
+      if (error && /Sign in required|401/i.test(error.message || '')) {
+        state.session = null;
+        state.staff = [];
         document.getElementById('shell').classList.add('hidden');
         document.getElementById('gate').classList.remove('hidden');
+        if (/^#register/.test(location.hash) && typeof startRegistration === 'function') { startRegistration(); return; }
+        gateReset(state.accountSetupRequired ? 'signup' : 'login');
         renderGate();
+      } else {
+        console.error('UMA startup failed:', error);
+        document.getElementById('shell').classList.add('hidden');
+        document.getElementById('gate').classList.remove('hidden');
+        document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Something went wrong</h1><p class="auth-sub">UMA Management couldn’t start. Please try again, or contact your administrator if this keeps happening.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
+        document.getElementById('gateRetry').addEventListener('click', () => location.reload());
       }
     }
     // hot-reload support for the artifact host (state carried across republish, best-effort)

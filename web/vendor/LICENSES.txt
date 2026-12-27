@@ -80,3 +80,5 @@ Tesseract.js (tesseract.js, tesseract.js-core) and the English model (@tesseract
 pdf.js 3.11.174 (web/vendor/pdfjs) - Apache License 2.0, Copyright Mozilla Foundation. https://github.com/mozilla/pdf.js
 
 ExcelJS 4.4.0 (web/vendor/exceljs.min.js) - MIT License, Copyright (c) 2014-2019 Guyon Roche. https://github.com/exceljs/exceljs
+
+qrcode-generator 1.4.4 (web/vendor/qrcode.js) - MIT License, Copyright (c) 2009 Kazuhiko Arase. https://github.com/kazuhikoarase/qrcode-generator
