@@ -28,13 +28,54 @@ export class Client {
   del(p: string) { return this.req('DELETE', p); }
 }
 
-/** Sign in with the original mobile + 4-digit PIN flow. */
-export async function pinLogin(base: string, mobile: string, pin: string, pick?: (a: any) => boolean) {
+import { totpCode, currentStep } from '../src/security/totp.js';
+import { advance, testNow } from './clock.js';
+
+/** Authenticator secrets remembered per account, like a phone app would. */
+export const authenticator = new Map<string, string>();
+/** A fresh code each call: codes can't be reused, so move the test clock to the next 30-second step first. */
+export function nextCode(secret: string) { advance(31_000); return totpCode(secret, currentStep(testNow())); }
+
+/**
+ * Sign in like a person would: identifier + password/PIN, then (for admin-type
+ * accounts) first-time setup or the authenticator code.
+ */
+export async function login(base: string, identifier: string, secret: string, opts: { newPassword?: string; pick?: (a: any) => boolean } = {}) {
   const c = new Client(base);
-  const look = await c.post('/api/auth/lookup', { mobile });
-  const acct = pick ? look.data.accounts.find(pick) : look.data.accounts[0];
-  if (!acct) throw new Error('no account for ' + mobile);
-  const r = await c.post('/api/auth/verify', { staffId: acct.id, pin });
+  let r = await c.post('/api/auth/login', { identifier, secret });
+  if (r.data?.choose) {
+    const pick = opts.pick ? r.data.choose.find(opts.pick) : r.data.choose[0];
+    r = await c.post('/api/auth/login', { identifier, secret, staffId: pick.id });
+  }
   if (r.status !== 200) throw new Error(`login failed ${r.status} ${JSON.stringify(r.data)}`);
+  if (r.data.setup) r = await completeSetup(c, r.data.ticket, r.data.needs, identifier, opts.newPassword || 'Str0ng!Passphrase#2026');
+  else if (r.data.mfa) {
+    const secretKey = authenticator.get(identifier);
+    if (!secretKey) throw new Error('no authenticator secret for ' + identifier);
+    r = await c.post('/api/auth/mfa', { ticket: r.data.ticket, code: nextCode(secretKey) });
+  }
+  if (r.status !== 200 || !r.data.user) throw new Error(`login step failed ${r.status} ${JSON.stringify(r.data)}`);
+  (c as any).user = r.data.user;
+  (c as any).recoveryCodes = r.data.recoveryCodes;
   return c;
+}
+
+export async function completeSetup(c: Client, ticket: string, needs: string[], identifier: string, password: string) {
+  let t = ticket;
+  if (needs.includes('password')) {
+    const p = await c.post('/api/auth/setup/password', { ticket: t, password });
+    if (p.status !== 200) throw new Error('setup password ' + JSON.stringify(p.data));
+    if (p.data.user) return p;
+    if (p.data.ticket) t = p.data.ticket;
+    if (!p.data.needs?.includes('totp')) return p;
+  }
+  const s = await c.post('/api/auth/setup/totp', { ticket: t });
+  if (s.status !== 200) throw new Error('setup totp ' + JSON.stringify(s.data));
+  authenticator.set(identifier, s.data.secret);
+  return c.post('/api/auth/setup/totp/confirm', { ticket: t, code: totpCode(s.data.secret, currentStep(testNow())) });
+}
+
+/** Original mobile + 4-digit PIN sign-in (drivers and labour). */
+export async function pinLogin(base: string, mobile: string, pin: string, pick?: (a: any) => boolean) {
+  return login(base, mobile, pin, { pick });
 }

@@ -1,141 +1,84 @@
-// UMA Management API — runs on AWS (Node.js on App Runner, DynamoDB, S3).
-// Ported from the original Cloudflare Worker: routes, rules and responses are
-// unchanged; only the storage calls now go through the Store interface.
+// UMA Management API — runs on AWS (Node.js on Amazon ECS, DynamoDB, S3).
+// Ported from the original Cloudflare Worker. Sign-in lives in auth.ts and the
+// permission rules in access.ts; every rule is enforced here on the server.
 import type { AppEnv } from './env.js';
 import { webcrypto as crypto } from 'node:crypto';
+import {
+  Account, BANK_SETTINGS, STAFF_SETTINGS_KEYS, SUBADMIN_COMPANY_FIELDS, Scope, can, companyRefInScope, driverCompanyIds, isElevated,
+  recordInScope, safeAccount, staffCanRead, staffCanWrite, staffPages, subadminScope, subadminView, subadminVisible, ELEVATED_ROLES, ALL_ROLES,
+} from './access.js';
+import {
+  authRoutes, currentAccount, deleteLogin, fail, json, jsonBody, clientIp, loginSecuritySummary, normalizeMobile, syncAuthFromProfile, userAdminRoutes,
+  usernameTaken, normEmail, normUsername, roleLabel,
+} from './auth.js';
+import { ACTIVITY, diff, logActivity } from './activity.js';
+import { passwordProblem } from './security/policy.js';
+import { extraRoutes } from './routes.js';
 
 type Env = AppEnv;
-
-// Login credentials and sessions are internal collections (never exposed via /api/data).
-const AUTH = '_auth';
-const SESSIONS = '_sessions';
-type AuthRow = { mobileNorm: string; pinSalt: string; pinHash: string; active: number; failedAttempts: number; lockedUntil: string | null };
-async function getAuth(env: Env, id: string): Promise<AuthRow | null> {
-  const d = await env.store.get(AUTH, id);
-  return d ? d.data as AuthRow : null;
-}
-async function putAuth(env: Env, id: string, row: AuthRow, createdAt?: string) {
-  await env.store.put(AUTH, id, row, createdAt ? { createdAt } : {});
-}
-async function deleteSessionsFor(env: Env, staffId: string) {
-  const all = await env.store.list(SESSIONS);
-  await Promise.all(all.filter((s) => s.data.staffId === staffId).map((s) => env.store.delete(SESSIONS, s.id)));
-}
-async function deleteLogin(env: Env, staffId: string) {
-  await env.store.delete('staff', staffId);
-  await env.store.delete(AUTH, staffId);
-  await deleteSessionsFor(env, staffId);
-}
-
-type Account = {
-  id: string;
-  name: string;
-  mobile: string;
-  role: string;
-  active: boolean;
-  driverId?: string | null;
-  labourId?: string | null;
-  companyId?: string | null;
-  pages?: string[] | null;
-};
-
-type StoredDoc = { collection: string; doc_id: string; data_json: string; created_at: string; updated_at: string };
+export { json, fail };
 
 const COLLECTIONS = new Set([
   'settings', 'staff', 'drivers', 'companies', 'days', 'driverSubmissions',
   'labour', 'labourShifts', 'labourLogs', 'invoices', 'rateCards', 'auditLog',
-  'deliveryBlocks', 'driverAssignments', 'routes', 'routePhotos'
+  'deliveryBlocks', 'driverAssignments', 'routes', 'routePhotos', 'driverDocuments',
 ]);
 const now = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
-const json = (value: unknown, status = 200, extra: Record<string, string> = {}) =>
-  new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', ...extra } });
-const fail = (message: string, status = 400) => json({ error: message }, status);
-const jsonBody = async (request: Request): Promise<any> => { try { return await request.json(); } catch { return null; } };
+const MAX_DOC_BYTES = 2_500_000;
 
-function normalizeMobile(value: unknown): string {
-  let digits = String(value || '').replace(/\D/g, '');
-  if (digits.startsWith('0061')) digits = digits.slice(2);
-  if (digits.startsWith('61')) digits = `0${digits.slice(2)}`;
-  else if (digits.length === 9) digits = `0${digits}`;
-  return digits;
-}
-function bytesToHex(value: Uint8Array) { return [...value].map((part) => part.toString(16).padStart(2, '0')).join(''); }
-function hexToBytes(value: string) { return new Uint8Array((value.match(/.{1,2}/g) || []).map((part) => parseInt(part, 16))); }
 async function digest(value: string) {
-  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-async function verifyPin(pin: string, saltHex: string, expectedHex: string) {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
-  const derived = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(saltHex), iterations: 100000, hash: 'SHA-256' }, key, 256);
-  const actual = new Uint8Array(derived);
-  const expected = hexToBytes(expectedHex);
-  if (actual.length !== expected.length) return false;
-  let diff = 0;
-  for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
-  return diff === 0;
-}
-async function hashPin(pin: string) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
-  const derived = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, key, 256);
-  return { salt: bytesToHex(salt), hash: bytesToHex(new Uint8Array(derived)) };
-}
-function getCookie(request: Request, name: string) {
-  return (request.headers.get('cookie') || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
-}
-function safeAccount(id: string, data: any): Account {
-  return { id, name: String(data.name || 'User'), mobile: String(data.mobile || ''), role: String(data.role || 'staff').trim().toLowerCase(), active: data.active !== false && data.active !== 0, driverId: data.driverId || null, labourId: data.labourId || null, companyId: data.companyId || null, pages: Array.isArray(data.pages) ? data.pages.map(String) : null };
-}
-// ---- Staff page access --------------------------------------------------
-// Admin chooses which pages each Staff login can use (Settings -> Access).
-// The server only lets Staff read and change the data those pages need.
-const STAFF_PAGES = ['dashboard', 'entry', 'records', 'drivers', 'companies', 'labour', 'rate-cards', 'labour-shifts', 'summary', 'payments',
-  'driver-submissions', 'delivery-blocks', 'driver-assignments', 'driver-performance', 'routes', 'labour-logs', 'invoices', 'export'];
-const STAFF_DEFAULT_PAGES = ['dashboard', 'entry', 'records'];
-// Lookup lists every Staff page needs to show names (no bank or pay details).
-const STAFF_BASE_READ = ['settings', 'drivers', 'companies', 'days', 'rateCards', 'deliveryBlocks'];
-const STAFF_PAGE_READ: Record<string, string[]> = {
-  dashboard: ['driverSubmissions', 'labourLogs', 'labourShifts', 'labour'], entry: [], records: [], drivers: [], companies: ['labour'],
-  labour: ['labour', 'labourShifts'], 'rate-cards': [], 'labour-shifts': ['labourShifts', 'labour'], summary: ['driverSubmissions'], payments: [],
-  'driver-submissions': ['driverSubmissions', 'driverAssignments'], 'delivery-blocks': [], 'driver-assignments': ['driverAssignments'],
-  'driver-performance': ['driverSubmissions', 'driverAssignments'], routes: ['routes', 'routePhotos'], 'labour-logs': ['labourLogs', 'labour', 'labourShifts'],
-  invoices: ['invoices', 'labourShifts', 'labourLogs', 'labour'], export: ['labourShifts', 'labourLogs', 'labour', 'driverSubmissions'],
-};
-const STAFF_PAGE_WRITE: Record<string, string[]> = {
-  entry: ['days', 'drivers'], records: ['days', 'drivers'], drivers: ['drivers'], companies: ['companies'], labour: ['labour', 'labourShifts'], 'rate-cards': ['rateCards'],
-  'labour-shifts': ['labourShifts'], summary: ['days', 'driverSubmissions'], payments: ['days', 'drivers'], 'driver-submissions': ['driverSubmissions', 'days'],
-  'delivery-blocks': ['deliveryBlocks'], 'driver-assignments': ['driverAssignments'], routes: ['routes', 'routePhotos'], 'labour-logs': ['labourLogs'], invoices: ['invoices', 'labourLogs'],
-};
-// Numbering counters Staff may bump in Settings (payment/labour/invoice refs).
-const STAFF_SETTINGS_KEYS = ['nextPaymentNumber', 'nextLabourNumber', 'nextInvoiceNumber'];
-const BANK_SETTINGS = /bank|bsb|account|abn|tfn/i;
-function staffPages(account: Account) {
-  const list = account.pages ? account.pages.filter((p) => STAFF_PAGES.includes(p)) : STAFF_DEFAULT_PAGES;
-  return list;
-}
-function staffCanRead(account: Account, collection: string) {
-  if (STAFF_BASE_READ.includes(collection)) return true;
-  return staffPages(account).some((p) => (STAFF_PAGE_READ[p] || []).includes(collection) || (STAFF_PAGE_WRITE[p] || []).includes(collection));
-}
-// Driver and Labour app logins can be set up by Admin, Managers, and Staff who
-// look after the Drivers / Labour page. Admin, Manager and Staff logins stay
-// Admin-only.
-function canManagePortalLogin(account: Account, role: unknown) {
-  const r = String(role || '').trim().toLowerCase();
-  if (account.role === 'admin') return true;
-  if (r !== 'labour' && r !== 'driver') return false;
-  if (account.role === 'manager') return true;
-  if (account.role === 'staff') return staffPages(account).includes(r === 'labour' ? 'labour' : 'drivers');
-  return false;
-}
-function staffCanWrite(account: Account, collection: string) {
-  return staffPages(account).some((p) => (STAFF_PAGE_WRITE[p] || []).includes(collection));
-}
-async function readDoc(env: Env, collection: string, id: string) {
+
+export async function readDoc(env: Env, collection: string, id: string) {
   const row = await env.store.get(collection, id);
   return row ? row.data : null;
 }
+export async function listDocs(env: Env, collection: string): Promise<Array<{ id: string; data: any }>> {
+  return (await env.store.list(collection)).map((row) => ({ id: row.id, data: row.data }));
+}
+
+/** Save a document. For logins, the PIN/password goes to the private _auth record — never into the profile. */
+export async function saveDocument(env: Env, collection: string, id: string, data: any, mode: 'set' | 'update', _account?: Account) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Document data must be an object.');
+  const existing = mode === 'update' ? await readDoc(env, collection, id) : null;
+  const incoming = { ...data };
+  let pin: string | null = null, password: string | null = null;
+  if (collection === 'staff') {
+    if (Object.prototype.hasOwnProperty.call(incoming, 'pin')) pin = incoming.pin === '' || incoming.pin == null ? null : String(incoming.pin);
+    if (Object.prototype.hasOwnProperty.call(incoming, 'password')) password = incoming.password ? String(incoming.password) : null;
+    delete incoming.pin; delete incoming.password;
+    for (const k of ['pinHash', 'pinSalt', 'pwHash', 'totpEnc', 'recovery']) delete incoming[k];
+    if (pin !== null && !/^\d{4}$/.test(pin)) throw new Error('PIN must contain exactly 4 digits.');
+  }
+  const merged = mode === 'update' ? { ...(existing || {}), ...incoming } : incoming;
+  if (collection === 'staff') {
+    merged.role = String(merged.role || 'staff').trim().toLowerCase();
+    if (!ALL_ROLES.includes(merged.role)) throw new Error('Unknown role.');
+    if (merged.email) merged.email = normEmail(merged.email);
+    if (merged.username) {
+      merged.username = normUsername(merged.username);
+      if (!/^[a-z0-9._-]{3,40}$/.test(merged.username)) throw new Error('Usernames use 3–40 letters, numbers, dots, dashes or underscores.');
+      if (await usernameTaken(env, merged.username, id)) throw new Error('That username is already taken.');
+    }
+    const isNew = !(await env.store.get('_auth', id));
+    // Driver/Labour logins need a PIN or password; Admin-type logins get an invite link instead (password + 2FA set by the person).
+    if (isNew && !pin && !password && !ELEVATED_ROLES.includes(merged.role)) throw new Error('A new driver or labour login needs a 4-digit PIN or a password.');
+    if (password) {
+      const problem = passwordProblem(password, [merged.name, merged.mobile, merged.email]);
+      if (problem) throw new Error(problem);
+    }
+  }
+  if (Buffer.byteLength(JSON.stringify(merged)) > MAX_DOC_BYTES) throw new Error('This record is too large to save.');
+  const timestamp = now();
+  const createdAt = merged.createdAt || merged.created_at || existing?.createdAt || timestamp;
+  await env.store.put(collection, id, merged, { createdAt, updatedAt: timestamp });
+  if (collection === 'staff') await syncAuthFromProfile(env, id, merged, { pin, password }, createdAt);
+  return merged;
+}
+
 // ---- Route planner: reading parcel labels with AI ------------------------
 const LABEL_MODELS = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/google/gemma-3-12b-it'];
 // Second look for labels whose address couldn't be confirmed: a different
@@ -383,35 +326,22 @@ async function labourSiteError(env: Env, companyId: string, location: any, actio
   if (distance - Math.min(accuracy, 50) > radius) return `You are ${distance} m from the site. You can only ${action} within ${radius} m of it.`;
   return null;
 }
-async function currentAccount(request: Request, env: Env): Promise<Account | null> {
-  const raw = getCookie(request, 'uma_shared');
-  if (!raw) return null;
-  let token = raw;
-  try { token = decodeURIComponent(raw); } catch {}
-  const tokenHash = await digest(token);
-  const sessionDoc = await env.store.get(SESSIONS, tokenHash);
-  if (!sessionDoc || !(sessionDoc.data.expiresAt > now())) return null;
-  const session = { staff_id: String(sessionDoc.data.staffId) };
-  const auth = await getAuth(env, session.staff_id);
-  if (!auth || auth.active !== 1) return null;
-  const profile = await readDoc(env, 'staff', session.staff_id);
-  if (!profile || profile.active === false || profile.active === 0) return null;
-  return safeAccount(session.staff_id, profile);
-}
-function accountResponse(account: Account) { return { id: account.id, name: account.name, mobile: account.mobile, role: account.role, active: account.active, driverId: account.driverId, labourId: account.labourId, companyId: account.companyId, pages: account.role === 'staff' ? staffPages(account) : null }; }
-async function createSession(request: Request, env: Env, account: Account) {
-  const token = `${uid()}${uid()}`;
-  const days = Math.min(30, Math.max(1, Number(env.config.sessionDays) || 7));
-  const expiresMs = Date.now() + days * 86400000;
-  const expires = new Date(expiresMs).toISOString();
-  await env.store.put(SESSIONS, await digest(token), { staffId: account.id, expiresAt: expires }, { expiresAt: Math.ceil(expiresMs / 1000) });
-  return json({ user: accountResponse(account) }, 200, { 'set-cookie': `uma_shared=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${days * 86400}` });
+
+// ---- Read rules --------------------------------------------------------------
+type Ctx = { ownDriver: any; ownLabour: any; scope: Scope | null };
+
+function canManagePortalLogin(account: Account, role: unknown) {
+  const r = String(role || '').trim().toLowerCase();
+  if (account.role === 'admin') return account.adminPermissions.includes('users.manage') || r === 'driver' || r === 'labour';
+  if (r !== 'labour' && r !== 'driver') return false;
+  if (account.role === 'manager') return true;
+  if (account.role === 'staff') return staffPages(account).includes(r === 'labour' ? 'labour' : 'drivers');
+  if (account.role === 'subadmin') return r === 'driver' && can(account, 'logins.manage');
+  return false;
 }
 
-async function listDocs(env: Env, collection: string): Promise<Array<{ id: string; data: any }>> {
-  return (await env.store.list(collection)).map((row) => ({ id: row.id, data: row.data }));
-}
-function visibleToAccount(collection: string, row: { id: string; data: any }, account: Account, ownDriver: any, ownLabour: any) {
+function visibleToAccount(collection: string, row: { id: string; data: any }, account: Account, ctx: Ctx) {
+  if (account.role === 'subadmin') return !!ctx.scope && subadminVisible(collection, row, account, ctx.scope);
   if (['admin', 'manager', 'staff'].includes(account.role)) {
     if (collection === 'staff' && account.role !== 'admin' && row.id !== account.id) return canManagePortalLogin(account, row.data?.role);
     if (collection === 'auditLog' && account.role !== 'admin') return false;
@@ -419,18 +349,18 @@ function visibleToAccount(collection: string, row: { id: string; data: any }, ac
     return true;
   }
   if (collection === 'staff') return row.id === account.id;
-  if (collection === 'settings') return true; // filtered by publicView()
+  if (collection === 'settings') return true; // trimmed by publicView()
   if (account.role === 'driver') {
     const driverId = account.driverId;
     if (collection === 'drivers') return row.id === driverId;
     if (collection === 'companies') return true;
     if (collection === 'driverSubmissions') return row.data.driverId === driverId;
     if (collection === 'driverAssignments') return row.data.driverId === driverId;
+    if (collection === 'driverDocuments') return row.data.driverId === driverId;
     if (collection === 'days') {
-      const driverName = String(ownDriver?.name || account.name).trim().toLowerCase();
+      const driverName = String(ctx.ownDriver?.name || account.name).trim().toLowerCase();
       const records = Array.isArray(row.data.records) ? row.data.records : [];
-      const owned = records.filter((item: any) => String(item.driverName || item.driver_name || '').trim().toLowerCase() === driverName);
-      return owned.length > 0;
+      return records.some((item: any) => String(item.driverName || item.driver_name || '').trim().toLowerCase() === driverName);
     }
     if (collection === 'deliveryBlocks') return true;
     if (collection === 'routes' || collection === 'routePhotos') return row.data.driverId === driverId;
@@ -439,147 +369,132 @@ function visibleToAccount(collection: string, row: { id: string; data: any }, ac
   if (account.role === 'labour') {
     const labourId = account.labourId;
     if (collection === 'labour') return row.id === labourId;
-    if (collection === 'companies') return !!ownLabour?.companyId && row.id === ownLabour.companyId;
+    if (collection === 'companies') return !!ctx.ownLabour?.companyId && row.id === ctx.ownLabour.companyId;
     if (collection === 'labourShifts') return row.data.labourId === labourId;
     if (collection === 'labourLogs') return row.data.labourId === labourId || String(row.data.mobile || '') === account.mobile;
     return false;
   }
   return false;
 }
-// Drivers and Labour may read only a few harmless Settings fields (never bank,
-// ABN or rate details).
-const PUBLIC_SETTINGS = ['businessName', 'failureReasons', 'routeDepotAddress'];
-function publicView(collection: string, data: any, account: Account) {
-  if (collection === 'settings' && account.role === 'staff') {
+
+// Drivers, Labour and Sub-Admins see only harmless Settings fields (never bank, ABN or rate details).
+const PUBLIC_SETTINGS = ['businessName', 'failureReasons', 'routeDepotAddress', 'compliance'];
+const COMPANY_FINANCE_FIELDS = ['carRate', 'vanRate', 'otherRate', 'rate', 'rateType', 'deliveryRate', 'warehouseRate', 'abn', 'bankName', 'bsb', 'accountNumber'];
+
+function publicView(collection: string, data: any, account: Account, ctx: Ctx) {
+  if (account.role === 'subadmin' && ctx.scope) {
+    const view = subadminView(collection, data, ctx.scope);
+    if (collection === 'companies') { const out = { ...view }; for (const k of COMPANY_FINANCE_FIELDS) delete out[k]; return out; }
+    if (collection !== 'settings') return view;
+  }
+  if (collection === 'days' && account.role === 'driver') {
+    // A driver sees only their own lines of a shared daily sheet.
+    const driverName = String(ctx.ownDriver?.name || account.name).trim().toLowerCase();
+    return { ...data, records: (data?.records || []).filter((r: any) => String(r.driverName || r.driver_name || '').trim().toLowerCase() === driverName) };
+  }
+  if (collection !== 'settings') return data;
+  if (account.role === 'admin') {
+    if (account.adminPermissions.includes('finance.view')) return data;
+    return Object.fromEntries(Object.entries(data || {}).filter(([k]) => !BANK_SETTINGS.test(k)));
+  }
+  if (account.role === 'manager') return data;
+  if (account.role === 'staff') {
     // Staff never see bank/ABN details unless they look after invoices.
     if (staffPages(account).includes('invoices')) return data;
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(data || {})) if (!BANK_SETTINGS.test(k)) out[k] = v;
-    return out;
+    return Object.fromEntries(Object.entries(data || {}).filter(([k]) => !BANK_SETTINGS.test(k)));
   }
-  if (collection !== 'settings' || ['admin', 'manager'].includes(account.role)) return data;
   const out: Record<string, unknown> = {};
   for (const k of PUBLIC_SETTINGS) if (data && k in data) out[k] = data[k];
   return out;
 }
-function canWrite(account: Account, collection: string, method: string) {
-  const role = String(account.role || '').trim().toLowerCase();
-  const target = String(collection || '').trim().toLowerCase();
-  const verb = String(method || '').trim().toUpperCase();
 
-  if (role === 'admin') return true;
+// ---- Write rules (role level; record-level checks are in the routes below) ----
+function canWrite(account: Account, collection: string, method: string) {
+  const role = account.role;
+  const verb = method.toUpperCase();
+  // Driver documents change only through the document review endpoints.
+  if (collection === 'driverDocuments') return false;
+  if (role === 'admin') {
+    if (collection === 'staff') return true; // checked per target role below
+    if (collection === 'settings') return can(account, 'settings.manage');
+    return true;
+  }
   // Change history is append-only: everyone who makes a change records it.
-  if (target === 'auditlog') return verb === 'POST';
-  // Portal logins: checked against the login's role in the routes below.
-  if (target === 'staff' && ['manager', 'staff'].includes(role)) return verb !== 'DELETE';
+  if (collection === 'auditLog') return verb === 'POST';
+  if (collection === 'staff' && ['manager', 'staff', 'subadmin'].includes(role)) return verb !== 'DELETE';
   if (role === 'manager') return true;
   if (role === 'staff') {
-    if (target === 'settings') return ['PUT', 'PATCH'].includes(verb); // numbering counters only, see below
-    const name = Array.from(COLLECTIONS).find((c) => c.toLowerCase() === target) || '';
-    return staffCanWrite(account, name);
+    if (collection === 'settings') return ['PUT', 'PATCH'].includes(verb); // numbering counters only
+    return staffCanWrite(account, collection);
   }
-  // Driver/Labour updates are permitted only for their own records; record
-  // ownership is checked in the update route below.
-  if (role === 'driver') return ['driversubmissions', 'routes', 'routephotos'].includes(target) && ['POST', 'PATCH', 'PUT'].includes(verb);
-  if (role === 'labour') return ['labourlogs', 'labourshifts'].includes(target) && ['POST', 'PATCH', 'PUT'].includes(verb);
+  if (role === 'subadmin') {
+    switch (collection) {
+      case 'drivers': return verb !== 'DELETE' && can(account, 'drivers.manage');
+      case 'days': return ['PUT', 'PATCH'].includes(verb) && can(account, 'records.manage');
+      case 'driverSubmissions': return verb !== 'DELETE' && can(account, 'records.manage');
+      case 'deliveryBlocks': case 'driverAssignments': return can(account, 'records.manage');
+      case 'companies': return ['PUT', 'PATCH'].includes(verb) && can(account, 'companies.edit');
+      default: return false;
+    }
+  }
+  // Driver/Labour updates are permitted only for their own records (checked below).
+  if (role === 'driver') return ['driverSubmissions', 'routes', 'routePhotos'].includes(collection) && ['POST', 'PATCH', 'PUT'].includes(verb);
+  if (role === 'labour') return ['labourLogs', 'labourShifts'].includes(collection) && ['POST', 'PATCH', 'PUT'].includes(verb);
   return false;
 }
-async function saveDocument(env: Env, collection: string, id: string, data: any, mode: 'set' | 'update', account?: Account) {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Document data must be an object.');
-  const existing = mode === 'update' ? await readDoc(env, collection, id) : null;
-  const incoming = { ...data };
-  const pin = collection === 'staff' && Object.prototype.hasOwnProperty.call(incoming, 'pin') ? String(incoming.pin) : null;
-  if (collection === 'staff' && pin !== null && !/^\d{4}$/.test(pin)) throw new Error('PIN must contain exactly 4 digits.');
-  if (collection === 'staff' && mode === 'set' && pin === null) throw new Error('A new staff account requires a four-digit PIN.');
-  if (collection === 'staff') delete incoming.pin;
-  const merged = mode === 'update' ? { ...(existing || {}), ...incoming } : incoming;
-  const timestamp = now();
-  const createdAt = merged.createdAt || merged.created_at || existing?.createdAt || timestamp;
-  const updatedAt = merged.updatedAt || timestamp;
-  await env.store.put(collection, id, merged, { createdAt, updatedAt: timestamp });
-  void updatedAt;
-  if (collection === 'staff') {
-    const mobile = normalizeMobile(merged.mobile);
-    const active = merged.active === false ? 0 : 1;
-    if (pin !== null) {
-      const hashed = await hashPin(pin);
-      await putAuth(env, id, { mobileNorm: mobile, pinSalt: hashed.salt, pinHash: hashed.hash, active, failedAttempts: 0, lockedUntil: null }, createdAt);
-    } else {
-      const auth = await getAuth(env, id);
-      if (auth) await putAuth(env, id, { ...auth, mobileNorm: mobile, active });
-    }
-    if (!active) await deleteSessionsFor(env, id);
-  }
+
+/** Companies a change touches (so Sub-Admins can see it in the activity log). */
+function companiesOf(collection: string, id: string, data: any): string[] {
+  if (!data) return [];
+  if (collection === 'companies') return [id];
+  if (collection === 'drivers') return driverCompanyIds(data);
+  if (collection === 'staff') return Array.isArray(data.companyIds) ? data.companyIds.map(String) : [];
+  if (data.companyId) return [String(data.companyId)];
+  return [];
 }
 
+function describe(collection: string, data: any, id: string) {
+  const label: Record<string, string> = {
+    drivers: 'driver', companies: 'company', days: 'daily sheet', staff: 'login', labour: 'labour worker', invoices: 'invoice', rateCards: 'rate card',
+    driverSubmissions: 'driver submission', labourShifts: 'labour shift', labourLogs: 'labour log', deliveryBlocks: 'delivery block',
+    driverAssignments: 'driver assignment', routes: 'route', routePhotos: 'route photo', settings: 'settings', auditLog: 'audit note',
+  };
+  const name = data?.name || data?.invoiceRef || data?.date || data?.labourName || data?.driverName || id;
+  return `${label[collection] || collection} ${collection === 'staff' && data?.role ? `(${roleLabel(String(data.role))}) ` : ''}"${String(name).slice(0, 80)}"`;
+}
+
+// ---- The API ---------------------------------------------------------------------
 async function api(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
   if (path === '/api/health' && method === 'GET') return json({ ok: await env.store.ping(), shared: true, service: 'UMA Management', storage: env.config.storageName });
-  if (path === '/api/auth/status' && method === 'GET') {
-    const rows = await env.store.list(AUTH);
-    return json({ hasAccounts: rows.some((r) => r.data.active === 1) });
-  }
-  if (path === '/api/auth/lookup' && method === 'POST') {
-    const body = await jsonBody(request);
-    const mobile = normalizeMobile(body?.mobile);
-    if (mobile.length < 8 || mobile.length > 15) return fail('Enter a valid mobile number.');
-    const auths = (await env.store.list(AUTH)).filter((r) => r.data.mobileNorm === mobile && r.data.active === 1);
-    const accounts: Account[] = [];
-    for (const row of auths) {
-      const data = await readDoc(env, 'staff', row.id);
-      if (!data || data.active === false || data.active === 0) continue;
-      accounts.push(safeAccount(row.id, data));
+
+  // Cross-site request protection: changes must come from this website's own pages.
+  if (method !== 'GET' && method !== 'HEAD') {
+    const origin = request.headers.get('origin');
+    if (origin && origin !== 'null') {
+      try { if (new URL(origin).host !== url.host) return fail('Request blocked: it did not come from this website.', 403); }
+      catch { return fail('Request blocked.', 403); }
     }
-    return json({ accounts });
+    if (request.headers.get('x-requested-with') !== 'uma') return fail('Request blocked. Refresh the page and try again.', 403);
   }
-  if (path === '/api/auth/verify' && method === 'POST') {
-    const body = await jsonBody(request);
-    const id = String(body?.staffId || '');
-    const pin = String(body?.pin || '');
-    if (!id || !/^\d{4}$/.test(pin)) return fail('Enter your four-digit PIN.');
-    const accountRow = await getAuth(env, id);
-    if (!accountRow || accountRow.active !== 1) return fail('Incorrect PIN or inactive account.', 401);
-    if (accountRow.lockedUntil && accountRow.lockedUntil > now()) return fail('Too many incorrect PIN attempts. Try again in 15 minutes.', 429);
-    if (!await verifyPin(pin, accountRow.pinSalt, accountRow.pinHash)) {
-      const attempts = Number(accountRow.failedAttempts || 0) + 1;
-      const lockedUntil = attempts >= 5 ? new Date(Date.now() + 15 * 60000).toISOString() : null;
-      await putAuth(env, id, { ...accountRow, failedAttempts: lockedUntil ? 0 : attempts, lockedUntil });
-      return fail(lockedUntil ? 'Too many incorrect PIN attempts. Try again in 15 minutes.' : 'Incorrect PIN.', lockedUntil ? 429 : 401);
-    }
-    await putAuth(env, id, { ...accountRow, failedAttempts: 0, lockedUntil: null });
-    const profile = await readDoc(env, 'staff', id);
-    if (!profile || profile.active === false) return fail('This account is inactive. Contact your administrator.', 403);
-    return createSession(request, env, safeAccount(id, profile));
-  }
-  if (path === '/api/auth/me' && method === 'GET') {
+
+  const authResponse = await authRoutes(request, env, path, method);
+  if (authResponse) return authResponse;
+  const userAdmin = await userAdminRoutes(request, env, path, method);
+  if (userAdmin) return userAdmin;
+  const extra = await extraRoutes(request, env, path, method);
+  if (extra) return extra;
+
+  if (path === '/api/users' && method === 'GET') {
     const account = await currentAccount(request, env);
-    return account ? json({ user: accountResponse(account) }) : fail('Sign in required.', 401);
-  }
-  if (path === '/api/auth/logout' && method === 'POST') {
-    const raw = getCookie(request, 'uma_shared');
-    if (raw) {
-      let token = raw; try { token = decodeURIComponent(raw); } catch {}
-      await env.store.delete(SESSIONS, await digest(token));
-    }
-    return json({ ok: true }, 200, { 'set-cookie': 'uma_shared=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0' });
-  }
-  if (path === '/api/auth/signup' && method === 'POST') {
-    if ((await env.store.list(AUTH)).length > 0) return fail('Initial account setup is already complete.', 409);
-    const body = await jsonBody(request);
-    const name = String(body?.name || '').trim();
-    const mobile = normalizeMobile(body?.mobile);
-    const pin = String(body?.pin || '');
-    if (!name || mobile.length < 8 || mobile.length > 15 || !/^\d{4}$/.test(pin)) return fail('Enter a name, valid mobile number and four-digit PIN.');
-    const id = uid(), hashed = await hashPin(pin), createdAt = now();
-    const profile = { name, mobile, role: 'admin', active: true, createdAt };
-    // Only one first account can ever be made, even if two people try at once.
-    if (!await env.store.put('_setup', 'first-admin', { staffId: id }, { ifNotExists: true })) return fail('Initial account setup is already complete.', 409);
-    await env.store.put('staff', id, profile, { createdAt });
-    await putAuth(env, id, { mobileNorm: mobile, pinSalt: hashed.salt, pinHash: hashed.hash, active: 1, failedAttempts: 0, lockedUntil: null }, createdAt);
-    return createSession(request, env, safeAccount(id, profile));
+    if (!account) return fail('Sign in required.', 401);
+    if (account.role !== 'admin') return fail('Only Main Admins can see the full user list.', 403);
+    const security = await loginSecuritySummary(env);
+    const users = (await listDocs(env, 'staff')).map((r) => ({ id: r.id, ...r.data, security: security[r.id] || null }));
+    return json({ users });
   }
 
   if (path === '/api/route/geocache' && method === 'POST') {
@@ -767,68 +682,150 @@ async function api(request: Request, env: Env): Promise<Response> {
   const collection = match[1];
   const id = match[2] ? decodeURIComponent(match[2]) : null;
   if (!COLLECTIONS.has(collection)) return fail('Unknown collection.', 404);
+  if (id !== null && !/^[A-Za-z0-9_.:@+-]{1,160}$/.test(id)) return fail('Invalid record id.', 400);
   const account = await currentAccount(request, env);
   if (!account) return fail('Sign in required.', 401);
-  const ownDriver = account.driverId ? await readDoc(env, 'drivers', account.driverId) : null;
-  const ownLabour = account.labourId ? await readDoc(env, 'labour', account.labourId) : null;
+  const ctx: Ctx = {
+    ownDriver: account.driverId ? await readDoc(env, 'drivers', account.driverId) : null,
+    ownLabour: account.labourId ? await readDoc(env, 'labour', account.labourId) : null,
+    scope: account.role === 'subadmin' ? await subadminScope(env, account) : null,
+  };
+  const ip = clientIp(request);
 
   if (method === 'GET' && !id) {
     const rows = await listDocs(env, collection);
-    const visible = rows.filter((row) => visibleToAccount(collection, row, account, ownDriver, ownLabour));
-    return json({ docs: visible.map((row) => ({ id: row.id, data: publicView(collection, row.data, account) })) });
+    const visible = rows.filter((row) => visibleToAccount(collection, row, account, ctx));
+    return json({ docs: visible.map((row) => ({ id: row.id, data: publicView(collection, row.data, account, ctx) })) });
   }
   if (method === 'GET' && id) {
     const data = await readDoc(env, collection, id);
-    if (!data || !visibleToAccount(collection, { id, data }, account, ownDriver, ownLabour)) return json({ id, exists: false, data: null });
-    return json({ id, exists: true, data: publicView(collection, data, account) });
+    if (!data || !visibleToAccount(collection, { id, data }, account, ctx)) return json({ id, exists: false, data: null });
+    return json({ id, exists: true, data: publicView(collection, data, account, ctx) });
   }
+
+  const body0 = method === 'DELETE' ? {} : await jsonBody(request);
+  if (method !== 'DELETE' && (!body0 || typeof body0 !== 'object' || Array.isArray(body0))) return fail('Send the record as a JSON object.');
+  let body: any = body0;
+  const scope = ctx.scope;
+
   if (method === 'POST' && !id) {
     if (!canWrite(account, collection, method)) return fail('You do not have permission to create this record.', 403);
-    const body = await jsonBody(request);
-    const newId = String(body?.id || uid());
-    if (collection === 'staff' && !canManagePortalLogin(account, body?.role)) return fail('Only Admin can create Admin, Manager or Staff logins.', 403);
-    if (collection === 'staff' && account.role !== 'admin') delete body.pages;
+    const newId = body?.id ? String(body.id) : uid();
+    if (!/^[A-Za-z0-9_.:@+-]{1,160}$/.test(newId)) return fail('Invalid record id.', 400);
+    const already = await readDoc(env, collection, newId);
+    if (already && !['admin', 'manager'].includes(account.role)) return fail('A record with this id already exists.', 409);
+    if (collection === 'staff') {
+      if (!canManagePortalLogin(account, body?.role)) return fail('Only a Main Admin who manages users can create Admin, Manager, Staff or Sub-Admin logins.', 403);
+      if (account.role !== 'admin') { delete body.pages; delete body.companyIds; delete body.permissions; delete body.adminPermissions; }
+      if (account.role === 'subadmin' && !(scope && scope.driverIds.has(String(body?.driverId)))) return fail('You can only create logins for drivers in your companies.', 403);
+      const r = String(body?.role || '').toLowerCase();
+      if (r === 'subadmin') {
+        const known = new Set((await listDocs(env, 'companies')).map((c) => c.id));
+        body.companyIds = (Array.isArray(body.companyIds) ? body.companyIds.map(String) : []).filter((x: string) => known.has(x));
+      }
+    }
     if (collection === 'auditLog') { body.changedBy = account.name; body.changedById = account.id; body.changedAt = now(); }
     if (account.role === 'driver' && collection !== 'auditLog' && body?.driverId !== account.driverId) return fail('Submission does not belong to this Driver account.', 403);
     if (account.role === 'labour' && collection !== 'auditLog' && body?.labourId !== account.labourId) return fail('Record does not belong to this Labour account.', 403);
+    if (account.role === 'subadmin' && scope) {
+      const bad = 'You can only add records for the companies assigned to you.';
+      if (collection === 'drivers') {
+        const ids = Array.isArray(body.companyIds) ? body.companyIds.map(String) : [];
+        if (!ids.length || ids.some((x: string) => !scope.companyIds.has(x))) return fail('Choose at least one of your companies for this driver.', 403);
+        body.companyIds = ids;
+      }
+      if ((collection === 'driverSubmissions' || collection === 'deliveryBlocks') && !companyRefInScope(body, scope)) return fail(bad, 403);
+      if (collection === 'driverAssignments' && (!scope.driverIds.has(String(body.driverId)) || (body.companyId && !scope.companyIds.has(String(body.companyId))))) return fail(bad, 403);
+    }
     if (account.role === 'labour' && collection === 'labourLogs' && body?.clockInAt) {
-      const siteError = await labourSiteError(env, String(ownLabour?.companyId || body?.companyId || ''), body?.clockInLocation, 'clock in');
+      const siteError = await labourSiteError(env, String(ctx.ownLabour?.companyId || body?.companyId || ''), body?.clockInLocation, 'clock in');
       if (siteError) return fail(siteError, 403);
     }
-    try { await saveDocument(env, collection, newId, body, 'set', account); }
+    let saved;
+    try { saved = await saveDocument(env, collection, newId, body, 'set', account); }
     catch (error) { return fail(error instanceof Error ? error.message : 'Could not save record.'); }
+    if (collection !== 'auditLog') {
+      await logActivity(env, account, { action: 'create', entity: collection, entityId: newId, summary: `${account.name} added ${describe(collection, saved, newId)}`, companyIds: companiesOf(collection, newId, saved), driverId: collection === 'drivers' ? newId : saved?.driverId, ip });
+    }
     return json({ id: newId }, 201);
   }
+
   if ((method === 'PUT' || method === 'PATCH') && id) {
     if (!canWrite(account, collection, method)) {
-      console.warn('UMA write permission denied', {
-        staffId: account.id, role: account.role, collection, method, recordId: id
-      });
+      console.warn('UMA write permission denied', { staffId: account.id, role: account.role, collection, method, recordId: id });
       return fail('You do not have permission to update this record.', 403);
     }
-    let body = await jsonBody(request);
-    if (collection === 'staff' && account.role !== 'admin') {
-      const target = await readDoc(env, 'staff', id);
-      if (!target || !canManagePortalLogin(account, target.role) || (body?.role && String(body.role).toLowerCase() !== String(target.role).toLowerCase())) {
-        return fail('Only Admin can change Admin, Manager or Staff logins.', 403);
+    const existing = await readDoc(env, collection, id);
+    if (collection === 'staff') {
+      const target = existing;
+      const fullControl = account.role === 'admin' && account.adminPermissions.includes('users.manage');
+      if (!fullControl) {
+        const ownProfile = id === account.id;
+        if (!ownProfile && (!target || !canManagePortalLogin(account, target.role) || (body?.role && String(body.role).toLowerCase() !== String(target.role).toLowerCase()))) {
+          return fail('Only a Main Admin who manages users can change Admin, Manager, Staff or Sub-Admin logins.', 403);
+        }
+        if (account.role === 'subadmin' && !ownProfile && !(scope && scope.driverIds.has(String(target?.driverId)) && (!body?.driverId || scope.driverIds.has(String(body.driverId))))) {
+          return fail('You can only change logins for drivers in your companies.', 403);
+        }
+        for (const k of ['pages', 'role', 'companyIds', 'permissions', 'adminPermissions', 'active']) if (ownProfile) delete body[k]; else if (k !== 'active') delete body[k];
+      } else if (target && String(target.role) === 'admin') {
+        // Never lock everyone out: keep at least one active Main Admin who can manage users.
+        const after = { ...target, ...body };
+        const stillManager = String(after.role) === 'admin' && after.active !== false && (!Array.isArray(after.adminPermissions) || after.adminPermissions.includes('users.manage'));
+        if (!stillManager) {
+          const others = (await listDocs(env, 'staff')).filter((r) => r.id !== id && String(r.data?.role) === 'admin' && r.data?.active !== false && (!Array.isArray(r.data?.adminPermissions) || r.data.adminPermissions.includes('users.manage')));
+          if (!others.length) return fail('Keep at least one active Main Admin who can manage users.', 409);
+        }
       }
-      delete body.pages; delete body.role;
+      if (body?.role === 'subadmin' || (target?.role === 'subadmin' && Array.isArray(body?.companyIds))) {
+        const known = new Set((await listDocs(env, 'companies')).map((c) => c.id));
+        if (Array.isArray(body.companyIds)) body.companyIds = body.companyIds.map(String).filter((x: string) => known.has(x));
+      }
     }
-    if (account.role === 'staff' && collection === 'settings') {
-      // Keep everything as it is; only the numbering counters can move.
-      const existing = (await readDoc(env, 'settings', id)) || {};
-      const next: Record<string, unknown> = { ...existing };
-      for (const k of STAFF_SETTINGS_KEYS) if (body && Number.isFinite(Number(body[k])) && Number(body[k]) >= Number(existing[k] || 0)) next[k] = Number(body[k]);
-      body = next;
+    if (collection === 'settings') {
+      const current = (await readDoc(env, 'settings', id)) || {};
+      if (account.role === 'staff') {
+        // Keep everything as it is; only the numbering counters can move.
+        const next: Record<string, unknown> = { ...current };
+        for (const k of STAFF_SETTINGS_KEYS) if (Number.isFinite(Number(body[k])) && Number(body[k]) >= Number(current[k] || 0)) next[k] = Number(body[k]);
+        body = next;
+      } else if (account.role === 'admin' && !account.adminPermissions.includes('finance.view')) {
+        // This admin can't see bank details, so saving must not erase them.
+        for (const [k, v] of Object.entries(current)) if (BANK_SETTINGS.test(k)) body[k] = v;
+      }
     }
-    if (String(account.role).trim().toLowerCase() === 'driver' && ['driverSubmissions', 'routes', 'routePhotos'].includes(collection)) {
-      const existing = await readDoc(env, collection, id);
+    if (account.role === 'subadmin' && scope) {
+      const visible = existing && visibleToAccount(collection, { id, data: existing }, account, ctx);
+      if (collection !== 'days' && collection !== 'staff' && !visible) return fail('That record is not in your companies.', 403);
+      if (collection === 'companies') {
+        const next = { ...existing };
+        for (const k of SUBADMIN_COMPANY_FIELDS) if (k in body) next[k] = body[k];
+        body = next;
+      } else if (collection === 'drivers') {
+        const incoming = Array.isArray(body.companyIds) ? body.companyIds.map(String) : driverCompanyIds(existing).filter((x) => scope.companyIds.has(x));
+        if (incoming.some((x: string) => !scope.companyIds.has(x))) return fail('You can only add your own companies to a driver.', 403);
+        const outside = driverCompanyIds(existing).filter((x) => !scope.companyIds.has(x));
+        body = { ...existing, ...body, companyIds: [...new Set([...outside, ...incoming])] };
+      } else if (collection === 'days') {
+        const incoming: any[] = Array.isArray(body.records) ? body.records : [];
+        if (incoming.some((r) => !recordInScope(r, scope))) return fail('You can only enter records for the companies assigned to you.', 403);
+        const keep = (existing?.records || []).filter((r: any) => !recordInScope(r, scope));
+        body = { ...(existing || {}), ...body, records: [...keep, ...incoming] };
+      } else if (['driverSubmissions', 'deliveryBlocks', 'driverAssignments'].includes(collection)) {
+        const merged = { ...existing, ...body };
+        const okAfter = collection === 'driverAssignments'
+          ? scope.driverIds.has(String(merged.driverId)) && (!merged.companyId || scope.companyIds.has(String(merged.companyId)))
+          : companyRefInScope(merged, scope) || (collection === 'driverSubmissions' && !merged.companyId && !merged.companyName && scope.driverIds.has(String(merged.driverId)));
+        if (!okAfter) return fail('That change would move the record outside your companies.', 403);
+        body = merged;
+      }
+    }
+    if (account.role === 'driver' && ['driverSubmissions', 'routes', 'routePhotos'].includes(collection)) {
       if (!existing || existing.driverId !== account.driverId) return fail('Record does not belong to this Driver account.', 403);
       if (body?.driverId && body.driverId !== account.driverId) return fail('Record does not belong to this Driver account.', 403);
     }
-    if (String(account.role).trim().toLowerCase() === 'labour') {
+    if (account.role === 'labour') {
       if (!['labourLogs', 'labourShifts'].includes(collection)) return fail('Forbidden.', 403);
-      const existing = await readDoc(env, collection, id);
       if (!existing || existing.labourId !== account.labourId) return fail('Record does not belong to this Labour account.', 403);
       if (body?.labourId && body.labourId !== account.labourId) return fail('Record does not belong to this Labour account.', 403);
       if (collection === 'labourLogs' && body?.clockOutAt) {
@@ -836,68 +833,69 @@ async function api(request: Request, env: Env): Promise<Response> {
         if (siteError) return fail(siteError, 403);
       }
     }
-    // PATCH is always partial. Some legacy Driver/Labour clients submit PUT
-    // with partial fields too, so merge those safely while preserving PUT/set
-    // behaviour for Admin/Manager/Staff document replacement flows.
-    const role = String(account.role || '').trim().toLowerCase();
-    const writeMode: 'set' | 'update' =
-      method === 'PATCH' || (method === 'PUT' && ['driver', 'labour'].includes(role))
-        ? 'update'
-        : 'set';
-    try { await saveDocument(env, collection, id, body, writeMode, account); }
+    // PATCH is always partial. Driver/Labour/Sub-Admin PUTs are merged too, so they can never wipe fields they can't see.
+    const writeMode: 'set' | 'update' = method === 'PATCH' || (method === 'PUT' && ['driver', 'labour', 'subadmin'].includes(account.role)) ? 'update' : 'set';
+    let saved;
+    try { saved = await saveDocument(env, collection, id, body, writeMode, account); }
     catch (error) { return fail(error instanceof Error ? error.message : 'Could not save record.'); }
+    const changes = collection === 'days'
+      ? [{ field: 'records', from: (existing?.records || []).length, to: (saved?.records || []).length }]
+      : diff(existing, saved);
+    if (changes.length || !existing) {
+      const daysCompanies = collection === 'days' && scope ? [...scope.companyIds] : [];
+      await logActivity(env, account, { action: existing ? 'update' : 'create', entity: collection, entityId: id, summary: `${account.name} ${existing ? 'changed' : 'added'} ${describe(collection, saved, id)}`, companyIds: [...new Set([...companiesOf(collection, id, saved), ...companiesOf(collection, id, existing), ...daysCompanies])], driverId: collection === 'drivers' ? id : saved?.driverId, changes, ip });
+    }
     return json({ ok: true });
   }
+
   if (method === 'DELETE' && id) {
     if (!canWrite(account, collection, method)) return fail('You do not have permission to delete this record.', 403);
+    const existing = await readDoc(env, collection, id);
+    if (account.role === 'subadmin' && scope && !(existing && visibleToAccount(collection, { id, data: existing }, account, ctx))) return fail('That record is not in your companies.', 403);
 
     if (collection === 'staff') {
-      if (account.role !== 'admin') return fail('Only Admin can delete login accounts.', 403);
+      if (!(account.role === 'admin' && account.adminPermissions.includes('users.manage'))) return fail('Only a Main Admin who manages users can delete login accounts.', 403);
       if (id === account.id) return fail('You cannot delete your own login.', 409);
-      const victim = await readDoc(env, 'staff', id);
-      if (!victim) return fail('Account not found.', 404);
-      if (String(victim.role || '').trim().toLowerCase() === 'admin' && victim.active !== false && victim.active !== 0) {
-        const staffRows = await listDocs(env, 'staff');
-        const activeAdmins = staffRows.filter((row) =>
-          String(row.data?.role || '').trim().toLowerCase() === 'admin' &&
-          row.data?.active !== false && row.data?.active !== 0
-        );
+      if (!existing) return fail('Account not found.', 404);
+      if (String(existing.role || '').trim().toLowerCase() === 'admin' && existing.active !== false && existing.active !== 0) {
+        const activeAdmins = (await listDocs(env, 'staff')).filter((row) => String(row.data?.role || '').trim().toLowerCase() === 'admin' && row.data?.active !== false && row.data?.active !== 0);
         if (activeAdmins.length <= 1) return fail('Cannot delete the last active Admin account.', 409);
       }
+      await deleteLogin(env, id);
+      await logActivity(env, account, { action: 'delete', entity: 'staff', entityId: id, summary: `${account.name} deleted ${describe('staff', existing, id)}`, companyIds: companiesOf('staff', id, existing), ip });
+      return json({ ok: true });
     }
 
     if (collection === 'drivers') {
       if (account.role !== 'admin') return fail('Only Admin can delete Driver accounts.', 403);
-      const profile = await readDoc(env, 'drivers', id);
-      if (!profile) return fail('Driver account not found.', 404);
-      const staffRows = await listDocs(env, 'staff');
-      const linkedStaff = staffRows.filter((row) => String(row.data?.driverId || '') === id);
+      if (!existing) return fail('Driver account not found.', 404);
+      const linkedStaff = (await listDocs(env, 'staff')).filter((row) => String(row.data?.driverId || '') === id);
       await env.store.delete('drivers', id);
       const today = now().slice(0, 10);
       for (const a of await listDocs(env, 'driverAssignments')) {
         if (a.data?.driverId === id && String(a.data?.date || '') >= today) await env.store.delete('driverAssignments', a.id);
       }
       for (const staff of linkedStaff) await deleteLogin(env, staff.id);
+      await logActivity(env, account, { action: 'delete', entity: 'drivers', entityId: id, summary: `${account.name} deleted ${describe('drivers', existing, id)}`, companyIds: driverCompanyIds(existing), driverId: id, ip });
       return json({ ok: true, revokedLogins: linkedStaff.length, historicalSubmissionsRetained: true });
     }
 
     if (collection === 'labour') {
       if (account.role !== 'admin') return fail('Only Admin can delete Labour accounts.', 403);
-      const profile = await readDoc(env, 'labour', id);
-      if (!profile) return fail('Labour account not found.', 404);
-      const staffRows = await listDocs(env, 'staff');
-      const linkedStaff = staffRows.filter((row) => String(row.data?.labourId || '') === id);
+      if (!existing) return fail('Labour account not found.', 404);
+      const linkedStaff = (await listDocs(env, 'staff')).filter((row) => String(row.data?.labourId || '') === id);
       await env.store.delete('labour', id);
       const today = now().slice(0, 10);
       for (const sh of await listDocs(env, 'labourShifts')) {
         if (sh.data?.labourId === id && String(sh.data?.date || '') >= today) await env.store.delete('labourShifts', sh.id);
       }
       for (const staff of linkedStaff) await deleteLogin(env, staff.id);
+      await logActivity(env, account, { action: 'delete', entity: 'labour', entityId: id, summary: `${account.name} deleted ${describe('labour', existing, id)}`, companyIds: [], ip });
       return json({ ok: true, revokedLogins: linkedStaff.length, historicalLogsRetained: true });
     }
 
-    if (collection === 'staff') await deleteLogin(env, id);
-    else await env.store.delete(collection, id);
+    await env.store.delete(collection, id);
+    if (existing) await logActivity(env, account, { action: 'delete', entity: collection, entityId: id, summary: `${account.name} deleted ${describe(collection, existing, id)}`, companyIds: companiesOf(collection, id, existing), ip });
     return json({ ok: true });
   }
   return fail('Method not allowed.', 405);

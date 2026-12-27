@@ -1,0 +1,17 @@
+// Extra API areas added for the AWS platform. Each module returns a Response
+// when it handles the path, or null to let the next one try.
+import type { AppEnv } from './env.js';
+import { activityRoutes } from './routes-activity.js';
+
+type Handler = (request: Request, env: AppEnv, path: string, method: string) => Promise<Response | null>;
+const MODULES: Handler[] = [activityRoutes];
+
+export async function extraRoutes(request: Request, env: AppEnv, path: string, method: string) {
+  for (const m of MODULES) {
+    const r = await m(request, env, path, method);
+    if (r) return r;
+  }
+  return null;
+}
+
+export function registerRoutes(h: Handler) { MODULES.push(h); }

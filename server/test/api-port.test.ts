@@ -13,12 +13,13 @@ import { FsBlobStore } from '../src/blobs/fs.js';
 import { makeMailer } from '../src/mail.js';
 import { startServer } from '../src/index.js';
 import type { AppEnv } from '../src/env.js';
-import { Client, pinLogin } from './client.js';
+import { Client, login, pinLogin, completeSetup } from './client.js';
+import { testClock } from './clock.js';
 import { startDynalite } from './helpers.js';
 
 export function testEnv(store: AppEnv['store'], blobs: FsBlobStore, extra: Partial<AppEnv> = {}): AppEnv {
   return {
-    store, blobs, mail: makeMailer(), clock: () => new Date(),
+    store, blobs, mail: makeMailer(), clock: testClock,
     config: { storageName: 'test', sessionDays: 7, googleMapsKey: '', publicUrl: 'http://localhost', cronSecret: 'cron-secret', encryptionKey: 'k'.repeat(64), webDir: join(import.meta.dirname, '..', '..', 'web'), isProduction: false },
     ...extra,
   };
@@ -51,10 +52,14 @@ function suite(label: string, makeStore: (blobs: FsBlobStore) => Promise<AppEnv[
     it('first admin sign-up happens once', async () => {
       admin = new Client(base);
       assert.equal((await admin.get('/api/auth/status')).data.hasAccounts, false);
-      const r = await admin.post('/api/auth/signup', { name: 'Jimeet Patel', mobile: '0400 000 001', pin: '1111' });
+      assert.equal((await admin.post('/api/auth/signup', { name: 'Jimeet Patel', mobile: '0400 000 001', password: 'short' })).status, 400);
+      const r = await admin.post('/api/auth/signup', { name: 'Jimeet Patel', mobile: '0400 000 001', email: 'owner@example.com', password: 'Str0ng!Passphrase#2026' });
       assert.equal(r.status, 200);
-      assert.equal(r.data.user.role, 'admin');
-      assert.equal((await new Client(base).post('/api/auth/signup', { name: 'X', mobile: '0400000009', pin: '9999' })).status, 409);
+      assert.deepEqual(r.data.needs, ['totp']);
+      const done = await completeSetup(admin, r.data.ticket, r.data.needs, '0400000001', 'unused');
+      assert.equal(done.data.user.role, 'admin');
+      assert.equal(done.data.recoveryCodes.length, 10);
+      assert.equal((await new Client(base).post('/api/auth/signup', { name: 'X', mobile: '0400000009', password: 'Str0ng!Passphrase#2026' })).status, 409);
       assert.equal((await admin.get('/api/auth/me')).data.user.name, 'Jimeet Patel');
     });
 
@@ -103,10 +108,9 @@ function suite(label: string, makeStore: (blobs: FsBlobStore) => Promise<AppEnv[
 
     it('locks a login after 5 wrong PINs', async () => {
       const c = new Client(base);
-      const acct = (await c.post('/api/auth/lookup', { mobile: '0400000005' })).data.accounts[0];
-      for (let i = 0; i < 4; i++) assert.equal((await c.post('/api/auth/verify', { staffId: acct.id, pin: '0000' })).status, 401);
-      assert.equal((await c.post('/api/auth/verify', { staffId: acct.id, pin: '0000' })).status, 429);
-      assert.equal((await c.post('/api/auth/verify', { staffId: acct.id, pin: '5555' })).status, 429);
+      for (let i = 0; i < 4; i++) assert.equal((await c.post('/api/auth/login', { identifier: '0400000005', secret: '0000' })).status, 401);
+      assert.equal((await c.post('/api/auth/login', { identifier: '0400000005', secret: '0000' })).status, 429);
+      assert.equal((await c.post('/api/auth/login', { identifier: '0400000005', secret: 'Str0ng!Passphrase#2026' })).status, 429);
     });
 
     it('signs out and revokes deleted logins', async () => {
@@ -121,7 +125,7 @@ function suite(label: string, makeStore: (blobs: FsBlobStore) => Promise<AppEnv[
       const out = await admin.post('/api/auth/logout');
       assert.equal(out.status, 200);
       assert.equal((await admin.get('/api/auth/me')).status, 401);
-      admin = await pinLogin(base, '0400000001', '1111');
+      admin = await login(base, '0400000001', 'Str0ng!Passphrase#2026');
     });
 
     it('route planner address cache and AI table reader', async () => {

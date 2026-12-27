@@ -15,6 +15,8 @@ import { DynamoStore } from '../src/store/dynamo.js';
 import { S3BlobStore } from '../src/blobs/s3.js';
 import { MemoryStore } from '../src/store/memory.js';
 import type { Store } from '../src/store/types.js';
+import { runMigrations } from '../src/migrations.js';
+import { makeMailer } from '../src/mail.js';
 
 type Value = string | number | null;
 export type Insert = { table: string; columns: string[]; values: Value[] };
@@ -164,4 +166,8 @@ if (process.argv[1] && /import-d1\.(ts|js)$/.test(process.argv[1])) {
     process.exit(1);
   }
   await importInserts(store, inserts, console.log, dryRun);
+  if (!dryRun) {
+    // Link drivers to companies etc. straight away (the server would also do it on start-up).
+    await runMigrations({ store, blobs: null as any, mail: makeMailer(), clock: () => new Date(), config: {} as any });
+  }
 }
