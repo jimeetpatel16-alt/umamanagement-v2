@@ -12,6 +12,7 @@ import { FsBlobStore } from './blobs/fs.js';
 import { S3BlobStore } from './blobs/s3.js';
 import { cloudflareAi, AiRunner } from './ai.js';
 import { Mailer, makeMailer } from './mail.js';
+import { snsSms } from './sms.js';
 
 export type Config = {
   storageName: string;
@@ -55,6 +56,7 @@ export function envFromProcess(e: NodeJS.ProcessEnv = process.env): AppEnv {
     store, blobs,
     AI: cloudflareAi(e.CF_ACCOUNT_ID, e.CF_AI_TOKEN),
     mail: makeMailer(e.SENDGRID_API_KEY, e.MAIL_FROM, e.MAIL_FROM_NAME, dataDir),
+    sms: e.SMS_ENABLED === '1' ? snsSms(e.AWS_REGION, e.SMS_SENDER_ID || 'UMA') : undefined,
     clock: () => new Date(),
     config: {
       storageName: storage === 'dynamo' ? 'dynamodb' : 'memory',

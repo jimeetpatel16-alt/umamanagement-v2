@@ -1924,6 +1924,7 @@
         </div>
       </div>
 
+      ${platformSettingsCards()}
       <div class="card" style="margin-bottom:18px;">
         <h3 style="margin-bottom:6px;">Users &amp; access</h3>
         <p class="helptext" style="margin-bottom:12px;">Main Admins, Sub-Admins, Managers and Staff are managed on the Users &amp; Access page. Driver and Labour app logins are set up on the Drivers and Labour pages.</p>
@@ -3089,7 +3090,8 @@
           <p class="helptext">At least 10 characters, using three of: lower-case letters, capitals, numbers and symbols. Changing it signs you out on your other devices.</p>
           <div class="modal-actions" style="justify-content:flex-start;"><button class="btn btn-primary" type="submit">${s.hasPassword ? 'Change password' : 'Set password'}</button></div>
         </form>
-      </div>`;
+      </div>
+      ${notificationPrefsCard()}`;
   }
 
   const USER_ACTIONS = {
@@ -7256,9 +7258,196 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     const fn = CHANGE_HANDLERS[el.dataset.onchange];
     if (fn) fn(el, e);
   });
-  Object.assign(ACTIONS, USER_ACTIONS, ONB_ACTIONS);
-  Object.assign(SUBMIT_HANDLERS, USER_SUBMITS, ONB_SUBMITS);
-  Object.assign(CHANGE_HANDLERS, USER_CHANGES, ONB_CHANGES);
+  // ---- Settings: driver documents, notifications, security (Main Admins) ----------
+  const platformUi = { data: null, loading: false, error: '', running: false, types: null };
+  const prefsUi = { data: null, loading: false };
+  async function apiJson(path, method, body) {
+    const r = await fetch(path, { method: method || 'GET', headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'That did not work.');
+    return data;
+  }
+  async function loadPlatform(force) {
+    if (platformUi.loading || (platformUi.data && !force)) return;
+    platformUi.loading = true;
+    try { platformUi.data = await apiJson('/api/settings/platform'); platformUi.types = platformUi.data.compliance.documentTypes.map((t) => Object.assign({}, t)); platformUi.error = ''; }
+    catch (e) { platformUi.error = e.message; }
+    finally { platformUi.loading = false; }
+    if (state.route === 'settings') renderView();
+  }
+  async function savePlatform(part, okMsg) {
+    try { platformUi.data = await apiJson('/api/settings/platform', 'PUT', part); platformUi.types = platformUi.data.compliance.documentTypes.map((t) => Object.assign({}, t)); toast(okMsg, 'ok'); renderView(); }
+    catch (e) { toast(e.message, 'err'); }
+  }
+  function checkSummary(c) {
+    if (!c) return 'The check hasn\u2019t run yet. It runs by itself every morning.';
+    const how = { schedule: 'automatically', cron: 'automatically', manual: 'by hand' }[c.trigger] || '';
+    return `Last run ${fmtWhen(c.ranAt)} ${how}: ${checkCounts(c)}`;
+  }
+  function checkCounts(c) {
+    return `${c.reminders} reminder${c.reminders === 1 ? '' : 's'} sent, ${c.expiredMarked} document${c.expiredMarked === 1 ? '' : 's'} expired, ${c.driversOverdue} driver${c.driversOverdue === 1 ? '' : 's'} overdue.`;
+  }
+  function platformSettingsCards() {
+    if (!(state.session && state.session.role === 'admin' && hasPerm('settings.manage'))) return '';
+    if (!platformUi.data) {
+      loadPlatform();
+      return `<div class="card" style="margin-bottom:18px;"><h3>Driver documents, notifications &amp; security</h3><p class="helptext">${platformUi.error ? esc(platformUi.error) : 'Loading…'}</p></div>`;
+    }
+    const d = platformUi.data, c = d.compliance, sec = d.security, types = platformUi.types || c.documentTypes;
+    const expirySel = (t, i) => `<select data-onchange="ps-type-field" data-i="${i}" data-k="expiry" aria-label="Expiry date">
+      ${[['required', 'Expiry date required'], ['optional', 'Expiry date optional'], ['none', 'No expiry date']].map(([v, l]) => `<option value="${v}" ${t.expiry === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const typeRows = types.map((t, i) => `<tr>
+        <td><input type="text" value="${esc(t.label)}" data-onchange="ps-type-field" data-i="${i}" data-k="label" aria-label="Document name" style="min-width:180px;"></td>
+        <td><label class="inline-check"><input type="checkbox" ${t.required ? 'checked' : ''} data-onchange="ps-type-field" data-i="${i}" data-k="required"> Required</label></td>
+        <td>${expirySel(t, i)}</td>
+        <td><button class="btn btn-sm btn-danger" data-action="ps-type-remove" data-i="${i}" aria-label="Remove ${esc(t.label)}">Remove</button></td>
+      </tr>`).join('');
+    const def = d.notifications.defaults, T = d.notifications.types;
+    const on = (ch, k) => (typeof (def[ch] || {})[k] === 'boolean' ? def[ch][k] : !!T[k][ch]);
+    const notifRows = Object.entries(T).map(([k, t]) => `<tr><td>${esc(t.label)}</td>
+        <td class="num"><input type="checkbox" name="email.${k}" ${on('email', k) ? 'checked' : ''} aria-label="Email: ${esc(t.label)}"></td>
+        <td class="num"><input type="checkbox" name="sms.${k}" ${on('sms', k) ? 'checked' : ''} ${d.smsAvailable ? '' : 'disabled'} aria-label="Text: ${esc(t.label)}"></td></tr>`).join('');
+    return `
+      <div class="card" style="margin-bottom:18px;" id="ps-documents">
+        <h3 style="margin-bottom:4px;">Driver documents</h3>
+        <p class="helptext" style="margin:0 0 14px;">The documents drivers upload when they register. Required documents must be approved before a driver can be approved.</p>
+        <div class="table-wrap" style="margin-bottom:10px;"><table class="data"><thead><tr><th>Document</th><th>Required</th><th>Expiry</th><th></th></tr></thead><tbody>${typeRows}</tbody></table></div>
+        <div class="manage-actions" style="margin-bottom:18px;">
+          <button class="btn btn-sm" data-action="ps-type-add">+ Add document type</button>
+          <button class="btn btn-sm btn-primary" data-action="ps-types-save">Save document types</button>
+        </div>
+        <form data-onsubmit="ps-compliance-save">
+          <div class="field-row" style="margin-bottom:12px;">
+            <div class="field"><label class="field-label">Send reminders this many days before expiry</label><input type="text" name="reminderDays" value="${esc(c.reminderDays.join(', '))}" inputmode="numeric"><div class="helptext">Separate with commas. 0 means on the day it expires.</div></div>
+            <div class="field"><label class="field-label">After expiry, remind every (days)</label><input type="number" name="overdueEveryDays" min="1" max="60" value="${c.overdueEveryDays}"></div>
+          </div>
+          <div class="field"><label class="inline-check"><input type="checkbox" name="registrationOpen" ${c.registrationOpen ? 'checked' : ''}> Let new drivers register themselves (only for companies with registration turned on)</label></div>
+          <div class="field" style="margin-bottom:12px;"><label class="inline-check"><input type="checkbox" name="blockOverdueDrivers" ${c.blockOverdueDrivers ? 'checked' : ''}> Stop drivers with an expired required document from recording work</label></div>
+          <button class="btn btn-primary" type="submit">Save reminder settings</button>
+        </form>
+        <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border);display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+          <p class="helptext" style="margin:0;flex:1;min-width:240px;" id="ps-last-check">${esc(checkSummary(d.lastCheck))}</p>
+          <button class="btn btn-sm" data-action="ps-run-check" ${platformUi.running ? 'disabled' : ''}>${platformUi.running ? 'Checking…' : 'Run the check now'}</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;" id="ps-notifications">
+        <h3 style="margin-bottom:4px;">Notification defaults</h3>
+        <p class="helptext" style="margin:0 0 14px;">What everyone gets by email or text unless they change it on their My Account page. Notices always appear in the app.${d.emailAvailable ? '' : ' <strong>Email isn\u2019t connected yet</strong> — add the SendGrid key to send emails.'}${d.smsAvailable ? '' : ' Text messages are off (they cost about 5c each); turn on SMS_ENABLED to use them.'}</p>
+        <form data-onsubmit="ps-notifications-save">
+          <div class="table-wrap" style="margin-bottom:12px;"><table class="data compact-table"><thead><tr><th>When</th><th class="num">Email</th><th class="num">Text</th></tr></thead><tbody>${notifRows}</tbody></table></div>
+          <button class="btn btn-primary" type="submit">Save notification defaults</button>
+        </form>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;" id="ps-security">
+        <h3 style="margin-bottom:4px;">Sign-in security</h3>
+        <p class="helptext" style="margin:0 0 14px;">Main Admins, Sub-Admins, Managers and Staff always use a strong password and two-factor authentication.</p>
+        <form data-onsubmit="ps-security-save">
+          <div class="field-row" style="margin-bottom:12px;">
+            <div class="field"><label class="field-label">Sign out after inactivity (minutes)</label><input type="number" name="idleMinutes" min="5" max="240" value="${sec.idleMinutes}"></div>
+            <div class="field"><label class="field-label">Admin and staff sessions last (hours)</label><input type="number" name="elevatedSessionHours" min="1" max="24" value="${sec.elevatedSessionHours}"></div>
+            <div class="field"><label class="field-label">Driver and labour sessions last (days)</label><input type="number" name="portalSessionDays" min="1" max="60" value="${sec.portalSessionDays}"></div>
+          </div>
+          <div class="field-row" style="margin-bottom:12px;">
+            <div class="field"><label class="field-label">Lock a login after this many wrong attempts</label><input type="number" name="maxFailedAttempts" min="3" max="10" value="${sec.maxFailedAttempts}"></div>
+            <div class="field"><label class="field-label">Keep it locked for (minutes)</label><input type="number" name="lockMinutes" min="5" max="1440" value="${sec.lockMinutes}"></div>
+          </div>
+          <p class="helptext">Changes apply from the next sign-in or page load.</p>
+          <button class="btn btn-primary" type="submit">Save security settings</button>
+        </form>
+      </div>`;
+  }
+
+  // ---- My Account: which notifications reach me by email / text --------------------
+  async function loadPrefs(force) {
+    if (prefsUi.loading || (prefsUi.data && !force)) return;
+    prefsUi.loading = true;
+    try { prefsUi.data = await apiJson('/api/notifications/preferences'); } catch (e) { prefsUi.data = { error: e.message }; }
+    finally { prefsUi.loading = false; }
+    if (state.route === 'account') renderView();
+  }
+  const PORTAL_TYPES = ['document_approved', 'document_rejected', 'document_expiring', 'document_expired', 'info_requested', 'driver_approved', 'driver_rejected', 'driver_suspended', 'security'];
+  function notificationPrefsCard() {
+    if (!prefsUi.data) { loadPrefs(); return '<div class="card" style="margin-top:16px;"><h3>Notifications</h3><p class="helptext">Loading…</p></div>'; }
+    const d = prefsUi.data;
+    if (d.error) return `<div class="card" style="margin-top:16px;"><h3>Notifications</h3><p class="helptext">${esc(d.error)}</p></div>`;
+    const portal = ['driver', 'labour'].includes((state.session || {}).role);
+    const keys = Object.keys(d.types).filter((k) => !portal || PORTAL_TYPES.includes(k));
+    const on = (ch, k) => {
+      const own = (d.prefs[ch] || {})[k]; if (typeof own === 'boolean') return own;
+      const g = (d.defaults[ch] || {})[k]; if (typeof g === 'boolean') return g;
+      return !!d.types[k][ch];
+    };
+    const rows = keys.map((k) => `<tr><td>${esc(d.types[k].label)}</td>
+      <td class="num"><input type="checkbox" name="email.${k}" ${on('email', k) ? 'checked' : ''} ${d.email ? '' : 'disabled'} aria-label="Email: ${esc(d.types[k].label)}"></td>
+      ${d.smsAvailable ? `<td class="num"><input type="checkbox" name="sms.${k}" ${on('sms', k) ? 'checked' : ''} aria-label="Text: ${esc(d.types[k].label)}"></td>` : ''}</tr>`).join('');
+    return `<div class="card" style="margin-top:16px;">
+      <h3 style="margin-bottom:4px;">Notifications</h3>
+      <p class="helptext" style="margin:0 0 14px;">Everything appears under the bell. Choose what also comes ${d.smsAvailable ? 'by email or text' : 'by email'}.${d.email ? ` Emails go to ${esc(d.email)}.` : ' Ask a Main Admin to add your email address to get emails.'}</p>
+      <form data-onsubmit="account-prefs-save">
+        <div class="table-wrap" style="margin-bottom:12px;"><table class="data compact-table"><thead><tr><th>When</th><th class="num">Email</th>${d.smsAvailable ? '<th class="num">Text</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div>
+        <button class="btn btn-primary" type="submit">Save my notification choices</button>
+      </form></div>`;
+  }
+  function checkboxPrefs(form, keys) {
+    const out = { email: {}, sms: {} };
+    form.querySelectorAll('input[type=checkbox][name]').forEach((cb) => {
+      const [ch, k] = cb.name.split('.');
+      if (out[ch] && (!keys || keys.includes(k)) && !cb.disabled) out[ch][k] = cb.checked;
+    });
+    return out;
+  }
+  const PLATFORM_ACTIONS = {
+    'ps-type-add': () => { platformUi.types.push({ key: '', label: '', required: false, expiry: 'optional' }); renderView(); },
+    'ps-type-remove': (el) => { platformUi.types.splice(Number(el.dataset.i), 1); renderView(); },
+    'ps-types-save': () => {
+      if (platformUi.types.some((t) => !String(t.label || '').trim())) { toast('Give every document type a name.', 'err'); return; }
+      savePlatform({ compliance: { documentTypes: platformUi.types } }, 'Document types saved.');
+    },
+    'ps-run-check': async () => {
+      platformUi.running = true; renderView();
+      try { const r = await apiJson('/api/jobs/compliance', 'POST', {}); platformUi.data.lastCheck = r.summary; toast('Done: ' + checkCounts(r.summary), 'ok'); }
+      catch (e) { toast(e.message, 'err'); }
+      finally { platformUi.running = false; renderView(); }
+    },
+  };
+  const PLATFORM_CHANGES = {
+    'ps-type-field': (el) => {
+      const t = platformUi.types[Number(el.dataset.i)]; if (!t) return;
+      t[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value;
+    },
+  };
+  const PLATFORM_SUBMITS = {
+    'ps-compliance-save': (form) => {
+      const fd = new FormData(form);
+      savePlatform({ compliance: { reminderDays: String(fd.get('reminderDays') || ''), overdueEveryDays: Number(fd.get('overdueEveryDays')), registrationOpen: fd.has('registrationOpen'), blockOverdueDrivers: fd.has('blockOverdueDrivers') } }, 'Reminder settings saved.');
+    },
+    'ps-notifications-save': (form) => savePlatform({ notifications: checkboxPrefs(form) }, 'Notification defaults saved.'),
+    'ps-security-save': (form) => {
+      const fd = new FormData(form), security = {};
+      ['idleMinutes', 'elevatedSessionHours', 'portalSessionDays', 'maxFailedAttempts', 'lockMinutes'].forEach((k) => { security[k] = Number(fd.get(k)); });
+      savePlatform({ security }, 'Security settings saved.');
+    },
+    'account-prefs-save': async (form) => {
+      const d = prefsUi.data;
+      // Keep choices for types this page doesn't show (e.g. admin-only ones).
+      // Store only choices that differ from the default, so later changes to
+      // the defaults still reach this person for everything else.
+      const shown = checkboxPrefs(form);
+      const merged = { email: Object.assign({}, d.prefs.email), sms: Object.assign({}, d.prefs.sms) };
+      ['email', 'sms'].forEach((ch) => Object.entries(shown[ch]).forEach(([k, v]) => {
+        const g = (d.defaults[ch] || {})[k];
+        const def = typeof g === 'boolean' ? g : !!d.types[k][ch];
+        if (v === def) delete merged[ch][k]; else merged[ch][k] = v;
+      }));
+      try { const r = await apiJson('/api/notifications/preferences', 'PUT', merged); d.prefs = r.prefs; toast('Notification choices saved.', 'ok'); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+  };
+  Object.assign(ACTIONS, USER_ACTIONS, ONB_ACTIONS, PLATFORM_ACTIONS);
+  Object.assign(SUBMIT_HANDLERS, USER_SUBMITS, ONB_SUBMITS, PLATFORM_SUBMITS);
+  Object.assign(CHANGE_HANDLERS, USER_CHANGES, ONB_CHANGES, PLATFORM_CHANGES);
   // Remember the Start/Finish choices on an unfinished route too.
   ['input', 'change'].forEach((type) => document.addEventListener(type, (e) => {
     const f = e.target && e.target.closest && e.target.closest('form[data-onsubmit="route-plan"]');

@@ -12,6 +12,8 @@ import {
   usernameTaken, normEmail, normUsername, roleLabel,
 } from './auth.js';
 import { ACTIVITY, diff, logActivity } from './activity.js';
+import { securityAlert } from './auth.js';
+import { notify, recipientsFor } from './notify.js';
 import { passwordProblem } from './security/policy.js';
 import { extraRoutes } from './routes.js';
 import { joinCodeFor } from './routes-onboarding.js';
@@ -385,6 +387,7 @@ function visibleToAccount(collection: string, row: { id: string; data: any }, ac
 
 // Drivers, Labour and Sub-Admins see only harmless Settings fields (never bank, ABN or rate details).
 const PUBLIC_SETTINGS = ['businessName', 'failureReasons', 'routeDepotAddress', 'compliance'];
+export const PLATFORM_SETTINGS_KEYS = ['compliance', 'security', 'notifications'];
 const COMPANY_FINANCE_FIELDS = ['carRate', 'vanRate', 'otherRate', 'rate', 'rateType', 'deliveryRate', 'warehouseRate', 'abn', 'bankName', 'bsb', 'accountNumber'];
 
 function publicView(collection: string, data: any, account: Account, ctx: Ctx) {
@@ -488,7 +491,7 @@ async function api(request: Request, env: Env): Promise<Response> {
   if (path === '/api/health' && method === 'GET') return json({ ok: await env.store.ping(), shared: true, service: 'UMA Management', storage: env.config.storageName });
 
   // Cross-site request protection: changes must come from this website's own pages.
-  if (method !== 'GET' && method !== 'HEAD') {
+  if (method !== 'GET' && method !== 'HEAD' && !path.startsWith('/api/cron/')) {
     const origin = request.headers.get('origin');
     if (origin && origin !== 'null') {
       try { if (new URL(origin).host !== url.host) return fail('Request blocked: it did not come from this website.', 403); }
@@ -771,6 +774,9 @@ async function api(request: Request, env: Env): Promise<Response> {
     if (collection !== 'auditLog') {
       await logActivity(env, account, { action: 'create', entity: collection, entityId: newId, summary: `${account.name} added ${describe(collection, saved, newId)}`, companyIds: companiesOf(collection, newId, saved), driverId: collection === 'drivers' ? newId : saved?.driverId, ip });
     }
+    if (collection === 'staff' && isElevated({ role: String(saved?.role) })) {
+      await securityAlert(env, newId, `New ${roleLabel(String(saved.role))} login: ${saved.name}`, `${account.name} created a ${roleLabel(String(saved.role))} login for ${saved.name}.`, true);
+    }
     return json({ id: newId }, 201);
   }
 
@@ -808,6 +814,9 @@ async function api(request: Request, env: Env): Promise<Response> {
     }
     if (collection === 'settings') {
       const current = (await readDoc(env, 'settings', id)) || {};
+      // Compliance, security and notification defaults are saved through
+      // /api/settings/platform (validated); an ordinary Settings save keeps them.
+      for (const k of PLATFORM_SETTINGS_KEYS) { if (k in current) body[k] = current[k]; else delete body[k]; }
       if (account.role === 'staff') {
         // Keep everything as it is; only the numbering counters can move.
         const next: Record<string, unknown> = { ...current };
@@ -867,6 +876,14 @@ async function api(request: Request, env: Env): Promise<Response> {
     let saved;
     try { saved = await saveDocument(env, collection, id, body, writeMode, account); }
     catch (error) { return fail(error instanceof Error ? error.message : 'Could not save record.'); }
+    if (collection === 'staff' && existing && (body.role !== undefined || body.companyIds !== undefined || body.permissions !== undefined || body.adminPermissions !== undefined || body.active !== undefined)) {
+      const roleChanged = String(existing.role) !== String(saved?.role);
+      const accessChanged = JSON.stringify([existing.companyIds, existing.permissions, existing.adminPermissions, existing.active]) !== JSON.stringify([saved?.companyIds, saved?.permissions, saved?.adminPermissions, saved?.active]);
+      if (roleChanged || accessChanged) await securityAlert(env, id, `Access changed for ${saved?.name}`, `${account.name} changed ${saved?.name}'s ${roleChanged ? `role to ${roleLabel(String(saved?.role))}` : 'access'}.`, isElevated({ role: String(saved?.role) }) || isElevated({ role: String(existing.role) }));
+    }
+    if (collection === 'companies' && account.role === 'subadmin') {
+      await notify(env, await recipientsFor(env, { companyIds: [] }), { type: 'company_updated', title: `${account.name} updated ${saved?.name}`, body: `${account.name} (Sub-Admin) changed the details of ${saved?.name}.`, link: 'companies', companyIds: [id] });
+    }
     const changes = collection === 'days'
       ? [{ field: 'records', from: (existing?.records || []).length, to: (saved?.records || []).length }]
       : diff(existing, saved);

@@ -206,7 +206,25 @@ async function recordFailure(env: AppEnv, staffId: string, row: AuthRow, request
     summary: locked ? `${name}'s login was locked for ${sec.lockMinutes} minutes after ${sec.maxFailedAttempts} wrong attempts` : `Wrong password or PIN for ${name}`,
     companyIds: Array.isArray(profile?.companyIds) ? profile.companyIds : [], ip: clientIp(request),
   });
+  if (locked) {
+    await securityAlert(env, staffId, `${name}'s login was locked`, `${sec.maxFailedAttempts} wrong passwords in a row. The login unlocks after ${sec.lockMinutes} minutes, or a Main Admin can unlock it.`, true, `Your login was locked after ${sec.maxFailedAttempts} wrong password attempts. If this wasn't you, change your password straight away.`);
+  }
   return locked ? sec.lockMinutes : 0;
+}
+
+/** Tell Main Admins (and optionally the person) about an account security event. */
+export async function securityAlert(env: AppEnv, staffId: string, title: string, body: string, toAdmins: boolean, toUserBody?: string) {
+  try {
+    const { notify, recipientsFor } = await import('./notify.js');
+    if (toAdmins) {
+      const admins = (await recipientsFor(env, { companyIds: [] })).filter((r) => r.account.adminPermissions.includes('users.manage') && r.id !== staffId);
+      await notify(env, admins, { type: 'security', title, body, link: 'users' });
+    }
+    if (toUserBody) {
+      const p = (await env.store.get('staff', staffId))?.data;
+      if (p) await notify(env, [{ id: staffId, account: safeAccount(staffId, p), profile: p }], { type: 'security', title, body: toUserBody, link: 'account' });
+    }
+  } catch (e) { console.warn('security alert failed', e); }
 }
 
 /** After the password/PIN is right: finish sign-in, or go on to 2FA / first-time setup. */
@@ -492,6 +510,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
       await env.store.delete(RESETS, c.id);
       await deleteSessionsFor(env, c.id);
       await logActivity(env, { id: c.id, name: profile?.name, role: profile?.role }, { action: 'password_reset', entity: 'auth', entityId: c.id, summary: `${profile?.name} reset their password`, companyIds: profile?.companyIds || [], ip: clientIp(request) });
+      await securityAlert(env, c.id, 'Your password was reset', '', false, 'Your UMA Management password was reset using an emailed code. If this wasn\u2019t you, contact your administrator straight away.');
       return json({ ok: true });
     }
     return fail('That code is not right or has expired.', 401);
@@ -513,6 +532,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     await putAuth(env, account.id, { ...row, ...noPin, pwHash: await hashPassword(String(body.password)), passwordChangedAt: env.clock().toISOString() });
     await deleteSessionsFor(env, account.id, sha256(getCookie(request, COOKIE)));
     await logActivity(env, account, { action: 'password_changed', entity: 'auth', entityId: account.id, summary: `${account.name} changed their password (other devices signed out)`, companyIds: account.companyIds, ip: clientIp(request) });
+    await securityAlert(env, account.id, 'Your password was changed', '', false, 'Your UMA Management password was just changed and your other devices were signed out. If this wasn\u2019t you, reset your password now and tell your administrator.');
     return json({ ok: true });
   }
 
@@ -568,6 +588,7 @@ export async function userAdminRoutes(request: Request, env: AppEnv, path: strin
     await putAuth(env, targetId, { ...row, totpEnc: undefined, totpPendingEnc: undefined, totpLastStep: undefined, recovery: [] });
     await deleteSessionsFor(env, targetId);
     await logActivity(env, account, { action: 'mfa_reset', entity: 'auth', entityId: targetId, summary: `${account.name} reset two-factor authentication for ${target.name}`, companyIds: target.companyIds, ip: clientIp(request) });
+    await securityAlert(env, targetId, `Two-factor reset for ${target.name}`, `${account.name} reset two-factor authentication for ${target.name}.`, true, `${account.name} reset two-factor authentication on your account. You'll set it up again next time you sign in.`);
     return json({ ok: true });
   }
   if (action === 'unlock') {

@@ -113,7 +113,8 @@ describe('sign-in and sessions', () => {
     // Unknown accounts get the same reply (no way to discover who has an account).
     const unknown = await new Client(t.base).post('/api/auth/reset/request', { identifier: 'nobody@example.com' });
     assert.equal(unknown.status, 200);
-    assert.equal(t.env.mail.sent.length, before + 1);
+    assert.equal(t.env.mail.sent.length, before + 2, 'the code, then a "your password was reset" alert — nothing for the unknown account');
+    assert.match(t.env.mail.sent[before + 1].subject, /password was reset/i);
   });
 
   it('invited logins choose a password and set up 2FA; existing PIN admins are moved over', async () => {

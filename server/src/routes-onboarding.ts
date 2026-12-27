@@ -18,7 +18,8 @@ import { driverRecipients, notify, recipientsFor } from './notify.js';
 export const DOCS = 'driverDocuments';
 export const historyCollection = (driverId: string) => `driverHistory#${driverId}`;
 const VERIFY = '_verify';
-const today = (env: AppEnv) => env.clock().toISOString().slice(0, 10);
+import { localToday } from './jobs.js';
+const today = (env: AppEnv) => localToday(env);
 const uid = () => randomUUID();
 const registerLimiter = new RateLimiter(8, 60 * 60_000);
 const verifyLimiter = new RateLimiter(10, 60 * 60_000);
@@ -69,16 +70,20 @@ function reviewerCan(account: Account, permission: string) {
 }
 
 /** Re-check an approved driver's documents (expired ones make them overdue; fixing them restores approval). */
-export async function recheckCompliance(env: AppEnv, driverId: string, actor: Partial<Account> | null) {
+// A required document that has expired (with no valid approved replacement) makes
+// the driver overdue. Missing documents don't: drivers added by an admin keep
+// working and show up as "awaiting documents" instead.
+export async function recheckCompliance(env: AppEnv, driverId: string, actor: Partial<Account> | null, docs?: Array<{ id: string; data: any }>, settingsIn?: Awaited<ReturnType<typeof complianceSettings>>) {
   const driver = (await env.store.get('drivers', driverId))?.data;
   if (!driver || !['approved', 'compliance_overdue'].includes(driver.onboardingStatus)) return driver;
-  const settings = await complianceSettings(env);
-  const r = readiness(driver, await driverDocs(env, driverId), settings, today(env));
-  const overdue = r.docsExpired.length > 0 || r.docsRejected.length > 0 || r.docsMissing.length > 0;
-  if (overdue && driver.onboardingStatus === 'approved' && !driver.onboardingLegacy) {
-    return setStatus(env, driverId, driver, 'compliance_overdue', actor, 'A required document has expired or needs replacing');
+  const settings = settingsIn || await complianceSettings(env);
+  const r = readiness(driver, docs || await driverDocs(env, driverId), settings, today(env));
+  const overdue = r.docsExpired.length > 0;
+  if (overdue && driver.onboardingStatus === 'approved') {
+    const names = r.docsExpired.map((k) => settings.documentTypes.find((t) => t.key === k)?.label || k).join(', ');
+    return setStatus(env, driverId, driver, 'compliance_overdue', actor, `Expired: ${names}`);
   }
-  if (!overdue && r.allRequiredApproved && driver.onboardingStatus === 'compliance_overdue') {
+  if (!overdue && driver.onboardingStatus === 'compliance_overdue') {
     return setStatus(env, driverId, driver, 'approved', actor, 'All required documents are valid again');
   }
   return driver;
