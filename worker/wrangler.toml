@@ -4,6 +4,10 @@ name = "uma-management-v2"
 main = "../server/src/cloudflare/worker.ts"
 compatibility_date = "2026-11-03"
 compatibility_flags = ["nodejs_compat"]
+# Keep any variables or secrets added in the Cloudflare dashboard.
+keep_vars = true
+# The daily expiry check runs on the first visit after 7am Sydney (no Cron Trigger needed).
+# To use a Cron Trigger instead, add:  [triggers]  crons = ["7 * * * *"]
 [assets]
 directory = "../web"
 binding = "ASSETS"
@@ -19,12 +23,6 @@ bucket_name = "uma-management-private"
 # Free Cloudflare Workers AI (reads parcel labels in the route planner)
 [ai]
 binding = "AI"
-
-# Hourly: clears old sessions; the expiry-reminder check runs once a day from 7am Sydney.
-[triggers]
-crons = ["7 * * * *"]
-
-keep_vars = true   # keep any variables or secrets added in the Cloudflare dashboard
 
 [vars]
 APP_NAME = "UMA Management"

@@ -4,7 +4,7 @@
 import type { AppEnv } from '../env.js';
 import { handleApi } from '../api.js';
 import { runMigrations } from '../migrations.js';
-import { runDailyCompliance, localHour } from '../jobs.js';
+import { runDailyCompliance, localHour, localToday } from '../jobs.js';
 import { makeMailer } from '../mail.js';
 import { securityHeaders } from '../security-headers.js';
 import { randomToken } from '../security/crypto.js';
@@ -81,13 +81,27 @@ function withHeaders(res: Response, env: AppEnv | null, isHtml: boolean) {
   return out;
 }
 
+// The free plan has few Cron Triggers, so the daily work also starts from the
+// first request after 7am Sydney time. runDailyCompliance locks itself per day.
+let lastDaily = '';
+function dailyIfDue(env: AppEnv, ctx: Ctx) {
+  const today = localToday(env);
+  if (lastDaily === today || localHour(env) < 7) return;
+  lastDaily = today;
+  ctx.waitUntil((async () => {
+    await cached!.store.purgeExpired();
+    await runDailyCompliance(env, 'cron');
+  })().catch((e) => { lastDaily = ''; console.error('Daily job failed', e); }));
+}
+
 export default {
-  async fetch(request: Request, b: Bindings): Promise<Response> {
+  async fetch(request: Request, b: Bindings, ctx?: Ctx): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return b.ASSETS.fetch(request);
     let env: AppEnv | null = null;
     try {
       env = await build(b, url.origin);
+      if (ctx) dailyIfDue(env, ctx);
       const headers = new Headers(request.headers);
       headers.set('x-uma-client-ip', request.headers.get('cf-connecting-ip') || '');
       const req = new Request(request, { headers });
