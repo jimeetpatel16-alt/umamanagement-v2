@@ -1,6 +1,9 @@
 name = "uma-management-v2"
-main = "src/index.ts"
+# The full app (same code as the AWS/Node server) — see server/src/cloudflare/worker.ts.
+# The previous Worker is kept in src/index.ts for reference/rollback.
+main = "../server/src/cloudflare/worker.ts"
 compatibility_date = "2026-11-03"
+compatibility_flags = ["nodejs_compat"]
 [assets]
 directory = "../web"
 binding = "ASSETS"
@@ -16,6 +19,12 @@ bucket_name = "uma-management-private"
 # Free Cloudflare Workers AI (reads parcel labels in the route planner)
 [ai]
 binding = "AI"
+
+# Hourly: clears old sessions; the expiry-reminder check runs once a day from 7am Sydney.
+[triggers]
+crons = ["7 * * * *"]
+
+keep_vars = true   # keep any variables or secrets added in the Cloudflare dashboard
 
 [vars]
 APP_NAME = "UMA Management"
