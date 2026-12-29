@@ -577,4 +577,18 @@ async function driverPacket(env: AppEnv, driverId: string, settings: Awaited<Ret
   };
 }
 
+/** After bank details are saved: note it in the history and move a draft application on. */
+export async function afterBankSaved(env: AppEnv, driverId: string, actor: Partial<Account>, changed: boolean) {
+  const doc = await env.store.get('drivers', driverId);
+  if (!doc) return;
+  let driver = doc.data;
+  await addHistory(env, driverId, actor, { kind: 'profile', summary: changed ? 'Changed bank details' : 'Added bank details' });
+  const status = driver.onboardingStatus;
+  if (['registration_started', 'documents_pending'].includes(status)) {
+    const settings = await complianceSettings(env);
+    const to = draftStatus(readiness(driver, await driverDocs(env, driverId), settings, today(env)));
+    if (to !== status) driver = await setStatus(env, driverId, driver, to, actor);
+  }
+}
+
 export const joinCodeFor = () => randomToken(6).replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase();

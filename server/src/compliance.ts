@@ -75,6 +75,7 @@ export const PROFILE_SECTIONS = {
   contact: ['mobile', 'email', 'address.line1', 'address.suburb', 'address.state', 'address.postcode'],
   vehicle: ['vehicle.type', 'vehicle.rego', 'vehicle.make', 'vehicle.model'],
   emergency: ['emergencyContact.name', 'emergencyContact.relationship', 'emergencyContact.phone'],
+  bank: ['bankDetailsSet'],
 } as const;
 const get = (o: any, path: string) => path.split('.').reduce((v, k) => (v == null ? undefined : v[k]), o);
 

@@ -130,6 +130,42 @@ describe('login levels and payment sheets', () => {
     assert.deepEqual(recs.map((x: any) => x.status), ['Paid', 'Pending'], 'only the chosen record is marked');
   });
 
+  it('pay run: the payments team sees everyone\u2019s pay with bank details and marks it done', async () => {
+    // Ramesh has a driver login so he can add his own bank details
+    const login = await admin.post('/api/data/staff', { name: 'Ramesh Kumar', mobile: '0400000003', pin: '3333', email: 'ramesh@example.com', role: 'driver', driverId: 'd1', active: true });
+    assert.equal(login.status, 201);
+    const ramesh = await t.login('0400000003', '3333');
+    assert.equal((await ramesh.put('/api/bank/me', { accountName: 'R Kumar', bsb: '062000', accountNumber: '11223344' })).status, 200);
+    assert.equal((await ramesh.get('/api/bank/me')).data.account, '\u2022\u2022\u2022\u2022344');
+    const run = (await pay.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).data;
+    const r = run.people.find((x: any) => x.name === 'Ramesh Kumar');
+    assert.equal(r.total, 680);
+    assert.deepEqual(r.bank, { accountName: 'R Kumar', bsb: '062-000', accountNumber: '11223344' });
+    assert.ok(run.people.some((x: any) => x.name === 'Priya Shah'), 'every company is included');
+    assert.ok(run.people.some((x: any) => x.name === 'Ravi Patel' && x.kind === 'labour'), 'labour is included');
+    assert.equal((await pay.client.get(`/api/pay-run?from=2026-12-01&to=2026-12-07&companyId=${amz}`)).data.people.map((x: any) => x.name).join(), 'Priya Shah');
+    // marking a whole person done
+    const ids = r.lines.filter((l: any) => !l.paid).map((l: any) => l.id);
+    const done = await pay.client.post('/api/pay-run/paid', { from: '2026-12-01', to: '2026-12-07', lineIds: ids });
+    assert.equal(done.data.changed, ids.length);
+    assert.equal((await pay.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).data.people.find((x: any) => x.name === 'Ramesh Kumar').unpaid, 0);
+    // who can't see it
+    assert.equal((await sub.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).status, 403);
+    assert.equal((await subc.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).status, 403);
+    assert.equal((await ramesh.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).status, 403);
+    assert.equal((await sub.client.get('/api/bank/driver/d1')).status, 403, 'an Admin can\u2019t see bank details');
+    assert.equal((await subc.client.get('/api/bank/driver/d1')).status, 403);
+    assert.equal((await admin.get('/api/bank/driver/d1')).data.accountNumber, '11223344');
+    assert.equal((await pay.client.put('/api/bank/driver/d1', { accountName: 'X', bsb: '062000', accountNumber: '99999999' })).status, 403, 'payments can\u2019t change bank details');
+    // bank details never leak through the ordinary data endpoints
+    assert.equal((await sub.client.get('/api/data/bankDetails')).status >= 400 || !JSON.stringify((await sub.client.get('/api/data/bankDetails')).data).includes('11223344'), true);
+    assert.equal(JSON.stringify((await admin.get('/api/data/drivers/d1')).data).includes('11223344'), false);
+    // changing bank details tells the driver
+    const before = t.env.mail.sent.length;
+    await ramesh.put('/api/bank/me', { accountName: 'R Kumar', bsb: '062000', accountNumber: '55667788' });
+    assert.ok(t.env.mail.sent.slice(before).some((m) => m.to === 'ramesh@example.com' && /bank details were changed/i.test(m.subject)));
+  });
+
   it('only a Main Admin or Admin can remove a sheet', async () => {
     const s = (await pay.client.get('/api/payment-sheets')).data.sheets[0];
     assert.equal((await pay.client.post(`/api/payment-sheets/${s.id}/delete`)).status, 403);

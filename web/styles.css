@@ -1006,3 +1006,19 @@ td.cell-actions .btn { margin: 2px 0; }
   .mypay-table th.num, .mypay-table td.num { width: 32%; }
   .mypay-table td.cell-actions, .mypay-table th:last-child:empty { width: 92px; }
 }
+.payrun-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.payrun-filters select { min-height: 40px; }
+.payrun-card { margin-bottom: 12px; }
+.payrun-card.is-done { background: var(--surface-2); }
+.payrun-head { display: flex; gap: 16px; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; }
+.payrun-who { min-width: 0; }
+.payrun-bank { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; font-size: .92rem; font-variant-numeric: tabular-nums; }
+.payrun-bank .muted { margin-right: 4px; }
+.payrun-amount { text-align: right; flex: none; display: grid; justify-items: end; gap: 4px; }
+.payrun-big { font-size: 1.5rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.copy-btn { font-size: .8rem; margin-left: 2px; }
+@media (max-width: 640px) {
+  .payrun-head { flex-direction: column; }
+  .payrun-amount { text-align: left; justify-items: start; }
+  .payrun-filters select { width: 100%; }
+}

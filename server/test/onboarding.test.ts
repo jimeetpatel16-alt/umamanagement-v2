@@ -100,11 +100,20 @@ describe('driver onboarding', () => {
       emergency: { emergencyContact: { name: 'Gurpreet Kaur', relationship: 'Sister', phone: '0400 555 666' } },
     });
     assert.equal(r.status, 200);
-    assert.equal(r.data.status, 'documents_pending');
+    assert.equal(r.data.status, 'registration_started', 'bank details still needed');
     me = await driver.get('/api/onboarding/me');
+    assert.deepEqual(me.data.readiness.profileMissing, { bank: ['bankDetailsSet'] });
+    assert.match((await driver.put('/api/bank/me', { accountName: 'Harpreet Kaur', bsb: '06200', accountNumber: '12345678' })).data.error, /BSB/);
+    assert.match((await driver.put('/api/bank/me', { accountName: 'Harpreet Kaur', bsb: '062-000', accountNumber: '12' })).data.error, /account number/);
+    const bank = await driver.put('/api/bank/me', { accountName: 'Harpreet Kaur', bsb: '062-000', accountNumber: '9876 5432' });
+    assert.equal(bank.status, 200);
+    assert.equal(bank.data.account, '\u2022\u2022\u2022\u2022432', 'the driver sees only the last 3 digits');
+    me = await driver.get('/api/onboarding/me');
+    assert.equal(me.data.status, 'documents_pending');
     assert.equal(me.data.driver.vehicle.rego, 'ABC123');
     assert.equal(me.data.driver.vehicleType, 'Van');
     assert.deepEqual(me.data.readiness.profileMissing, {});
+    assert.equal(JSON.stringify(me.data).includes('98765432'), false, 'the account number is never in the application');
   });
 
   it('uploads: only real PDFs/photos, safe PDFs, with expiry dates', async () => {

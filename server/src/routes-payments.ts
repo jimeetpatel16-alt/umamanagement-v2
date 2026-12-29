@@ -10,6 +10,7 @@ import type { AppEnv } from './env.js';
 import { Account, recordInScope, subadminScope } from './access.js';
 import { currentAccount, fail, json, jsonBody, clientIp } from './auth.js';
 import { logActivity } from './activity.js';
+import { canSeeBank, formatBsb, readBank } from './routes-bank.js';
 
 export const SHEETS = 'paymentSheets';
 const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
@@ -18,7 +19,8 @@ const round = (n: number) => Math.round(n * 100) / 100;
 /** A record's key within its day: its id, or its position for older records saved without one. */
 const recKey = (r: any, i: number) => (r?.id != null && r.id !== '' ? String(r.id) : `#${i}`);
 
-type Line = { id: string; kind: 'delivery' | 'labour'; date: string; name: string; detail: string; qty: number | null; amount: number; paid: boolean; paidAt?: string; paidBy?: string; status?: string };
+type Line = { id: string; kind: 'delivery' | 'labour'; date: string; name: string; detail: string; qty: number | null; amount: number; paid: boolean; paidAt?: string; paidBy?: string; status?: string;
+  companyId?: string; companyName?: string; labourId?: string };
 
 /** Who may create, see and delete sheets. Payments users only see sheets shared with them. */
 async function canManageCompany(env: AppEnv, account: Account, companyId: string) {
@@ -31,6 +33,74 @@ async function canOpen(env: AppEnv, account: Account, sheet: any) {
   return canManageCompany(env, account, String(sheet.companyId));
 }
 
+function labourLine(g: { id: string; data: any }, companyId: string, companyName: string): Line {
+  const d = g.data || {};
+  return { id: `labour:${g.id}`, kind: 'labour', date: d.date, name: String(d.labourName || ''), detail: [d.workType, d.category].filter(Boolean).join(', '),
+    qty: Number(d.hours) || 0, amount: round(Number(d.payAmount) || 0), paid: !!d.paid, paidAt: d.paidAt, paidBy: d.paidBy, companyId, companyName, labourId: String(d.labourId || '') };
+}
+function deliveryLine(dayId: string, date: string, r: any, i: number, companyId: string, companyName: string): Line {
+  const pay = (Number(r.baseRate) || 0) + (Number(r.bonus) || 0) + (Number(r.adjustment) || 0);
+  return { id: `delivery:${dayId}:${recKey(r, i)}`, kind: 'delivery', date, name: String(r.driverName || ''), detail: [r.block, r.vehicle].filter(Boolean).join(', '),
+    qty: r.parcels != null ? Number(r.parcels) || 0 : null, amount: round(pay), paid: r.status === 'Paid', paidAt: r.paidAt, paidBy: r.paidBy, status: r.status || 'Pending', companyId, companyName };
+}
+
+/** Every pay line in a date range, across all companies (or one). */
+async function runLines(env: AppEnv, from: string, to: string, onlyCompany?: string): Promise<Line[]> {
+  const companies = (await env.store.list('companies')).filter((c) => !onlyCompany || c.id === onlyCompany);
+  const byId = new Map(companies.map((c) => [c.id, c])), byName = new Map(companies.map((c) => [norm(c.data?.name), c]));
+  const lines: Line[] = [];
+  for (const day of await env.store.list('days')) {
+    const date = String(day.data?.date || day.id).slice(0, 10);
+    if (!(date >= from && date <= to)) continue;
+    for (const [i, r] of (day.data?.records || []).entries()) {
+      if (r.status === 'Cancelled') continue;
+      const c = (r.companyId && byId.get(String(r.companyId))) || byName.get(norm(r.companyName));
+      if (!c) { if (onlyCompany) continue; lines.push(deliveryLine(day.id, date, r, i, '', String(r.companyName || 'No company'))); continue; }
+      lines.push(deliveryLine(day.id, date, r, i, c.id, String(c.data?.name || '')));
+    }
+  }
+  for (const g of await env.store.list('labourLogs')) {
+    const d = g.data || {};
+    if (d.status !== 'Approved' || !(d.date >= from && d.date <= to)) continue;
+    const c = (d.companyId && byId.get(String(d.companyId))) || byName.get(norm(d.companyName));
+    if (!c) { if (onlyCompany) continue; lines.push(labourLine(g, '', String(d.companyName || 'No company'))); continue; }
+    lines.push(labourLine(g, c.id, String(c.data?.name || '')));
+  }
+  lines.sort((a, b) => (a.date + a.name).localeCompare(b.date + b.name));
+  return lines;
+}
+
+/** Marks lines paid (or not) on the records and labour logs themselves. */
+async function markLines(env: AppEnv, account: Account, chosen: Line[], paid: boolean) {
+  const at = env.clock().toISOString();
+  const byDay = new Map<string, Set<string>>();
+  let changed = 0, amount = 0;
+  for (const l of chosen) {
+    if (l.paid === paid) continue;
+    changed++; amount += l.amount;
+    if (l.kind === 'labour') {
+      const logId = l.id.slice('labour:'.length);
+      const g = await env.store.get('labourLogs', logId);
+      if (g) await env.store.put('labourLogs', logId, { ...g.data, paid, paidAt: paid ? at : null, paidBy: paid ? account.name : null, updatedAt: at });
+    } else {
+      const rest = l.id.slice('delivery:'.length); const cut = rest.indexOf(':');
+      const day = rest.slice(0, cut), recId = rest.slice(cut + 1);
+      if (!byDay.has(day)) byDay.set(day, new Set());
+      byDay.get(day)!.add(recId);
+    }
+  }
+  for (const [day, recIds] of byDay) {
+    const d = await env.store.get('days', day);
+    if (!d) continue;
+    const records = (d.data?.records || []).map((r: any, i: number) => recIds.has(recKey(r, i))
+      ? { ...r, status: paid ? 'Paid' : 'Approved', paidAt: paid ? at : null, paidBy: paid ? account.name : null }
+      : r);
+    await env.store.put('days', day, { ...d.data, records, updatedAt: at });
+  }
+  return { changed, amount: round(amount) };
+}
+const aud = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
+
 /** The lines on a sheet, worked out from the live data. */
 async function sheetLines(env: AppEnv, sheet: any): Promise<{ lines: Line[]; company: any }> {
   const company = (await env.store.get('companies', String(sheet.companyId)))?.data || null;
@@ -42,8 +112,7 @@ async function sheetLines(env: AppEnv, sheet: any): Promise<{ lines: Line[]; com
       const d = g.data || {};
       const sameCompany = String(d.companyId || '') === String(sheet.companyId) || (!d.companyId && norm(d.companyName) === norm(company.name));
       if (!sameCompany || d.status !== 'Approved' || !(d.date >= sheet.from && d.date <= sheet.to)) continue;
-      lines.push({ id: `labour:${g.id}`, kind: 'labour', date: d.date, name: String(d.labourName || ''), detail: [d.workType, d.category].filter(Boolean).join(', '),
-        qty: Number(d.hours) || 0, amount: round(Number(d.payAmount) || 0), paid: !!d.paid, paidAt: d.paidAt, paidBy: d.paidBy });
+      lines.push(labourLine(g, sheet.companyId, company.name));
     }
   } else {
     for (const day of await env.store.list('days')) {
@@ -52,9 +121,7 @@ async function sheetLines(env: AppEnv, sheet: any): Promise<{ lines: Line[]; com
       if (!(date >= sheet.from && date <= sheet.to)) continue;
       for (const [i, r] of (day.data?.records || []).entries()) {
         if (!recordInScope(r, scope) || r.status === 'Cancelled') continue;
-        const pay = (Number(r.baseRate) || 0) + (Number(r.bonus) || 0) + (Number(r.adjustment) || 0);
-        lines.push({ id: `delivery:${day.id}:${recKey(r, i)}`, kind: 'delivery', date, name: String(r.driverName || ''), detail: [r.block, r.vehicle].filter(Boolean).join(', '),
-          qty: r.parcels != null ? Number(r.parcels) || 0 : null, amount: round(pay), paid: r.status === 'Paid', paidAt: r.paidAt, paidBy: r.paidBy, status: r.status || 'Pending' });
+        lines.push(deliveryLine(day.id, date, r, i, sheet.companyId, company.name));
       }
     }
   }
@@ -76,6 +143,7 @@ async function paymentsUsers(env: AppEnv) {
 }
 
 export async function paymentRoutes(request: Request, env: AppEnv, path: string, method: string) {
+  if (path.startsWith('/api/pay-run')) return payRunRoutes(request, env, path, method);
   if (!path.startsWith('/api/payment-sheets')) return null;
   const account = await currentAccount(request, env);
   if (!account) return fail('Sign in required.', 401);
@@ -146,36 +214,70 @@ export async function paymentRoutes(request: Request, env: AppEnv, path: string,
     const { lines } = await sheetLines(env, doc.data);
     const chosen = lines.filter((l) => ids.has(l.id));
     if (chosen.length !== ids.size) return fail('Some of those lines are no longer on this sheet. Refresh and try again.', 409);
-    const at = env.clock().toISOString();
-    const byDay = new Map<string, Set<string>>();
-    let changed = 0, amount = 0;
-    for (const l of chosen) {
-      if (l.paid === paid) continue;
-      changed++; amount += l.amount;
-      if (l.kind === 'labour') {
-        const logId = l.id.slice('labour:'.length);
-        const g = await env.store.get('labourLogs', logId);
-        if (g) await env.store.put('labourLogs', logId, { ...g.data, paid, paidAt: paid ? at : null, paidBy: paid ? account.name : null, updatedAt: at });
-      } else {
-        const rest = l.id.slice('delivery:'.length); const cut = rest.indexOf(':');
-        const day = rest.slice(0, cut), recId = rest.slice(cut + 1);
-        if (!byDay.has(day)) byDay.set(day, new Set());
-        byDay.get(day)!.add(recId);
-      }
-    }
-    for (const [day, recIds] of byDay) {
-      const d = await env.store.get('days', day);
-      if (!d) continue;
-      const records = (d.data?.records || []).map((r: any, i: number) => recIds.has(recKey(r, i))
-        ? { ...r, status: paid ? 'Paid' : 'Approved', paidAt: paid ? at : null, paidBy: paid ? account.name : null }
-        : r);
-      await env.store.put('days', day, { ...d.data, records, updatedAt: at });
-    }
+    const { changed, amount } = await markLines(env, account, chosen, paid);
     if (changed) {
       await logActivity(env, account, { action: 'update', entity: SHEETS, entityId: doc.id,
         summary: `${account.name} marked ${changed} line${changed === 1 ? '' : 's'} (${amount.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' })}) ${paid ? 'paid' : 'not paid'} on "${doc.data.title}"`, companyIds: [doc.data.companyId], ip });
     }
     return json({ ok: true, changed });
+  }
+  return null;
+}
+
+// Pay run: everyone's pay for a date range, grouped by person, with bank details,
+// for the payments team (and Main Admins). Lines are marked paid ("done") here.
+async function payRunRoutes(request: Request, env: AppEnv, path: string, method: string) {
+  const account = await currentAccount(request, env);
+  if (!account) return fail('Sign in required.', 401);
+  if (account.role !== 'payments' && account.role !== 'admin') return fail('Only the payments team and Main Admins can see the pay run.', 403);
+  const showBank = canSeeBank(account);
+
+  if (path === '/api/pay-run' && method === 'GET') {
+    const q = new URL(request.url).searchParams;
+    const from = String(q.get('from') || ''), to = String(q.get('to') || ''), companyId = String(q.get('companyId') || '');
+    if (!isDate(from) || !isDate(to) || from > to) return fail('Choose a start date and an end date.');
+    const lines = await runLines(env, from, to, companyId || undefined);
+    const drivers = await env.store.list('drivers');
+    const driverByName = new Map(drivers.map((d) => [norm(d.data?.name), d]));
+    const labour = new Map((await env.store.list('labour')).map((l) => [l.id, l]));
+    const people = new Map<string, any>();
+    for (const l of lines) {
+      let key: string, ref: { kind: 'driver' | 'labour'; id: string } | null = null, name = l.name;
+      if (l.kind === 'labour') { key = `labour:${l.labourId || norm(l.name)}`; if (l.labourId && labour.has(l.labourId)) { ref = { kind: 'labour', id: l.labourId }; name = String(labour.get(l.labourId)!.data?.name || l.name); } }
+      else { const d = driverByName.get(norm(l.name)); key = d ? `driver:${d.id}` : `name:${norm(l.name)}`; if (d) { ref = { kind: 'driver', id: d.id }; name = String(d.data?.name || l.name); } }
+      if (!people.has(key)) people.set(key, { key, name, kind: l.kind === 'labour' ? 'labour' : 'driver', ref, lines: [], total: 0, paid: 0, companies: new Set<string>() });
+      const p = people.get(key);
+      p.lines.push(l); p.total += l.amount; if (l.paid) p.paid += l.amount; p.companies.add(l.companyName);
+    }
+    const out: any[] = [];
+    for (const p of people.values()) {
+      const bank = p.ref ? await readBank(env, p.ref.kind, p.ref.id) : null;
+      out.push({ key: p.key, name: p.name, kind: p.kind, companies: [...p.companies].filter(Boolean), lines: p.lines, total: round(p.total), paid: round(p.paid), unpaid: round(p.total - p.paid),
+        bank: bank ? (showBank ? { accountName: bank.accountName, bsb: formatBsb(bank.bsb), accountNumber: bank.accountNumber } : { accountName: bank.accountName, bsb: formatBsb(bank.bsb), accountNumber: `\u2022\u2022\u2022\u2022${bank.accountNumber.slice(-3)}` }) : null });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    const companies = (await env.store.list('companies')).map((c) => ({ id: c.id, name: String(c.data?.name || ''), type: c.data?.type === 'labour' ? 'labour' : 'delivery' })).sort((a, b) => a.name.localeCompare(b.name));
+    const total = round(out.reduce((t, p) => t + p.total, 0)), paid = round(out.reduce((t, p) => t + p.paid, 0));
+    return json({ from, to, companyId, companies, people: out, total, paid, unpaid: round(total - paid), bankVisible: showBank });
+  }
+
+  if (path === '/api/pay-run/paid' && method === 'POST') {
+    const body = await jsonBody(request);
+    const paid = body?.paid !== false;
+    const from = String(body?.from || ''), to = String(body?.to || '');
+    if (!isDate(from) || !isDate(to)) return fail('Refresh the page and try again.');
+    const ids = new Set<string>((Array.isArray(body?.lineIds) ? body.lineIds : []).map(String));
+    if (!ids.size) return fail('Tick the lines to mark.');
+    const chosen = (await runLines(env, from, to)).filter((l) => ids.has(l.id));
+    if (chosen.length !== ids.size) return fail('Some of those lines have changed. Refresh and try again.', 409);
+    const { changed, amount } = await markLines(env, account, chosen, paid);
+    if (changed) {
+      const names = [...new Set(chosen.map((l) => l.name))];
+      await logActivity(env, account, { action: 'update', entity: 'payRun', entityId: `${from}_${to}`,
+        summary: `${account.name} marked ${changed} line${changed === 1 ? '' : 's'} (${aud(amount)}) ${paid ? 'done (paid)' : 'not paid'} for ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`,
+        companyIds: [...new Set(chosen.map((l) => l.companyId).filter(Boolean) as string[])], ip: clientIp(request) });
+    }
+    return json({ ok: true, changed, amount });
   }
   return null;
 }

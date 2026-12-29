@@ -524,6 +524,7 @@
     { id: 'rate-cards', group: 'Money', label: 'Rate cards', roles: ['admin', 'manager'] },
     { id: 'summary', group: 'Money', label: 'Driver summary', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.view' },
     { id: 'invoices', group: 'Money', label: 'Invoices', roles: ['admin', 'manager'] },
+    { id: 'pay-run', group: 'Money', label: 'Pay run', roles: ['admin', 'payments'] },
     { id: 'payment-sheets', group: 'Money', label: 'Payment sheets', roles: ['admin', 'subadmin', 'payments'] },
     { id: 'companies', group: 'Admin', label: 'Companies', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'activity', group: 'Admin', label: 'Activity log', roles: ['admin', 'manager', 'subadmin'] },
@@ -1834,6 +1835,148 @@
       return row;
     });
   }
+
+  // iMile "Bill Details" export: one row per parcel line. Rows paying for a
+  // delivery count as parcels for that driver that day; negative rows (iMile's
+  // deductions, e.g. "adjustBill") come off that driver's pay and off what iMile
+  // pays us. Each bill line's serial number is kept on the record, so uploading
+  // the same file twice changes nothing.
+  let imileUpload = null;
+  const imCell = (v) => {
+    if (v == null) return '';
+    if (v instanceof Date) return v.toISOString().replace('T', ' ').slice(0, 19);
+    if (typeof v === 'object') { if (v.richText) return v.richText.map((t) => t.text).join(''); if (v.text != null) return String(v.text); if (v.result != null) return String(v.result); }
+    return String(v);
+  };
+  async function readImileFile(file) {
+    if (!/\.xlsx$/i.test(file.name)) return null;
+    const ExcelJS = await excelLib();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await file.arrayBuffer());
+    const ws = wb.worksheets[0]; if (!ws) return null;
+    const head = {}; ws.getRow(1).eachCell((c, i) => { head[imCell(c.value).trim().toLowerCase()] = i; });
+    if (!head['waybill no'] || !head['delivery da name'] || !head['settlement amount']) return null;
+    const col = (row, name) => (head[name] ? imCell(row.getCell(head[name]).value).trim() : '');
+    const rows = [];
+    for (let i = 2; i <= ws.rowCount; i++) {
+      const row = ws.getRow(i);
+      const waybill = col(row, 'waybill no'), da = col(row, 'delivery da name');
+      if (!waybill && !da) continue;
+      const amount = Number(col(row, 'settlement amount')) || 0;
+      const when = col(row, 'business time') || col(row, 'bill date');
+      rows.push({
+        serial: col(row, 'serial number') || `${col(row, 'bill number')}:${waybill}:${i}`, waybill, amount,
+        date: (when.match(/\d{4}-\d{2}-\d{2}/) || [col(row, 'bill date')])[0] || '',
+        daName: da.replace(/\s+/g, ' '), daCode: col(row, 'delivery da code'), title: col(row, 'billing title'), remark: col(row, 'verify remark') || col(row, 'adjudicate reason'),
+        org: col(row, 'name of organization'), station: col(row, 'station name'),
+      });
+    }
+    return rows;
+  }
+  function imilePlan() {
+    const u = imileUpload; const company = state.companies.find((c) => c.id === u.companyId) || null;
+    const done = new Set(); allRecordsFlat().forEach((r) => (r.imileSerials || []).forEach((x) => done.add(x)));
+    const groups = new Map(); let already = 0;
+    for (const r of u.rows) {
+      if (done.has(r.serial)) { already++; continue; }
+      const drv = state.drivers.find((d) => d.imileCode && d.imileCode === r.daCode) || driverByNameLoose(r.daName);
+      const name = drv ? drv.name : r.daName;
+      const key = `${r.date}|${name.toLowerCase()}`;
+      if (!groups.has(key)) groups.set(key, { key, date: r.date, driverName: name, daName: r.daName, newDriver: !drv, parcels: new Set(), deduct: 0, deductions: 0, serials: [] });
+      const g = groups.get(key);
+      g.serials.push(r.serial);
+      if (r.amount > 0) g.parcels.add(r.waybill);
+      else if (r.amount < 0) { g.deduct += r.amount; g.deductions++; }
+    }
+    const list = [...groups.values()].sort((a, b) => (a.date + a.driverName).localeCompare(b.date + b.driverName));
+    for (const g of list) {
+      g.deduct = Math.round(g.deduct * 100) / 100;
+      const day = getDay(g.date);
+      g.existing = company && day ? day.records.find((r) => coName(r.driverName) === coName(g.driverName) && sameCompany(r, company) && r.status !== 'Cancelled') || null : null;
+      const drv = driverByNameLoose(g.driverName);
+      const vehicle = (g.existing && g.existing.vehicle) || (drv && drv.vehicleType) || 'Car';
+      const n = g.parcels.size;
+      g.vehicle = vehicle;
+      g.addParcels = g.existing ? (Number(g.existing.parcels) ? 0 : n) : n;
+      g.payChange = (company && !g.existing ? computeBaseRate(company.name, vehicle, n) : g.addParcels && company ? computeBaseRate(company.name, vehicle, n) - (Number(g.existing.baseRate) || 0) : 0) + g.deduct;
+      g.action = g.existing ? (g.addParcels ? 'Fills in parcels and adds deductions' : g.deductions ? 'Adds deductions to the record' : 'Already entered') : n ? 'New record' : 'New record for the deductions';
+      g.include = u.picks && u.picks[g.key] != null ? u.picks[g.key] : !!(g.addParcels || g.deductions || !g.existing);
+    }
+    return { company, list, already };
+  }
+  function imileModal() {
+    const u = imileUpload; const plan = imilePlan(); u.plan = plan;
+    const companies = activeDeliveryCompanies();
+    const picked = plan.list.filter((g) => g.include);
+    const parcels = plan.list.reduce((t, g) => t + g.parcels.size, 0), deductions = plan.list.reduce((t, g) => t + g.deductions, 0), deductSum = plan.list.reduce((t, g) => t + g.deduct, 0);
+    const newDrivers = [...new Set(picked.filter((g) => g.newDriver).map((g) => g.driverName))];
+    const body = plan.list.map((g, i) => `<tr class="${g.include ? '' : 'row-muted'}">
+      <td><input type="checkbox" data-onchange="imile-pick" data-i="${i}" ${g.include ? 'checked' : ''} aria-label="Include ${esc(g.driverName)} ${esc(g.date)}"></td>
+      <td class="nowrap">${pdfDate(g.date)}</td>
+      <td>${esc(g.driverName)}${g.newDriver ? ' <span class="pill pill-van">New</span>' : ''}${g.daName !== g.driverName ? `<div class="cell-sub">iMile: ${esc(g.daName)}</div>` : ''}</td>
+      <td class="num">${g.parcels.size || ''}</td>
+      <td class="num">${g.deductions ? `${g.deductions} · <span class="txt-bad">${fmtMoney(g.deduct)}</span>` : ''}</td>
+      <td class="num">${fmtMoney(g.payChange)}</td>
+      <td class="wrap">${esc(g.action)}</td></tr>`).join('');
+    openModal(`
+      <div class="modal-head"><h3>iMile bill: ${esc(u.fileName)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <p class="helptext" style="margin-bottom:10px;">${u.rows.length} bill line${u.rows.length === 1 ? '' : 's'} read: ${parcels} parcel${parcels === 1 ? '' : 's'} delivered and ${deductions} deduction${deductions === 1 ? '' : 's'} (${fmtMoney(deductSum)}), grouped by driver and day.${plan.already ? ` ${plan.already} line${plan.already === 1 ? ' was' : 's were'} imported before and ${plan.already === 1 ? 'is' : 'are'} skipped.` : ''}</p>
+      <div class="field" style="margin-bottom:12px;max-width:340px;"><label class="field-label" for="im-co">Company</label>
+        <select id="im-co" data-onchange="imile-company"><option value="">Choose the company</option>${companies.map((c) => `<option value="${esc(c.id)}" ${u.companyId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+      ${!plan.company ? '<div class="banner banner-warn"><strong>Choose the company these parcels were delivered for</strong><span>Pay for parcels comes from that company\u2019s per-parcel rate.</span></div>' : ''}
+      ${plan.list.length ? `<div class="table-wrap" style="max-height:360px;overflow-y:auto;"><table class="data"><thead><tr><th></th><th>Date</th><th>Driver</th><th class="num">Parcels</th><th class="num">Deductions</th><th class="num">Pay change</th><th>What happens</th></tr></thead><tbody>${body}</tbody></table></div>`
+        : '<p class="helptext">Everything in this file has already been imported.</p>'}
+      <p class="helptext" style="margin-top:10px;">Deductions come off the driver\u2019s pay and off what iMile is charged for that day, so your profit stays right. Every bill line is remembered, so uploading this file again won\u2019t count anything twice.${newDrivers.length ? ` New driver${newDrivers.length === 1 ? '' : 's'} will be added: ${newDrivers.map(esc).join(', ')}.` : ''}</p>
+      <div class="modal-actions">
+        <button class="btn" data-action="modal-close">Cancel</button>
+        <button class="btn btn-primary" data-action="imile-save" ${picked.length && plan.company ? '' : 'disabled'}>Import ${picked.length} driver-day${picked.length === 1 ? '' : 's'}</button>
+      </div>`, { wide: true });
+  }
+  async function imileSave() {
+    const u = imileUpload; const plan = imilePlan(); const company = plan.company;
+    const groups = plan.list.filter((g) => g.include);
+    // new drivers first
+    for (const g of groups.filter((x) => x.newDriver)) {
+      if (driverByNameLoose(g.driverName)) continue;
+      const row = u.rows.find((r) => r.daName === g.daName) || {};
+      await state.db.collection('drivers').add({ name: g.driverName, vehicleType: 'Car', active: true, companyIds: [company.id], imileCode: row.daCode || '', createdAt: new Date().toISOString() });
+      state.drivers.push({ name: g.driverName, vehicleType: 'Car', active: true });
+    }
+    await loadDrivers();
+    const byDate = {};
+    for (const g of groups) (byDate[g.date] = byDate[g.date] || []).push(g);
+    let n = 0;
+    for (const [date, list] of Object.entries(byDate)) {
+      const day = getDay(date);
+      const records = day ? day.records.slice() : [];
+      for (const g of list) {
+        const note = `iMile bill: ${g.parcels.size ? `${g.parcels.size} parcel${g.parcels.size === 1 ? '' : 's'}` : ''}${g.parcels.size && g.deductions ? ', ' : ''}${g.deductions ? `${g.deductions} deduction${g.deductions === 1 ? '' : 's'} (${fmtMoney(g.deduct)})` : ''}`;
+        const idx = g.existing ? records.findIndex((r) => r.id === g.existing.id) : -1;
+        if (idx >= 0) {
+          const r = records[idx];
+          const parcels = g.addParcels ? g.addParcels : Number(r.parcels) || 0;
+          const baseRate = g.addParcels ? computeBaseRate(company.name, r.vehicle || 'Car', parcels) : Number(r.baseRate) || 0;
+          const charge = (g.addParcels ? computeCharge(company.name, r.vehicle || 'Car', parcels) : recordCharge(r)) + g.deduct;
+          records[idx] = Object.assign({}, r, { parcels, baseRate, charge: Math.round(charge * 100) / 100, adjustment: Math.round(((Number(r.adjustment) || 0) + g.deduct) * 100) / 100,
+            notes: [r.notes, note].filter(Boolean).join(' · '), imileSerials: [...new Set([...(r.imileSerials || []), ...g.serials])], updatedAt: new Date().toISOString() });
+        } else {
+          const drv = driverByNameLoose(g.driverName);
+          const vehicle = (drv && drv.vehicleType) || 'Car';
+          const parcels = g.parcels.size;
+          records.push({
+            id: genId(), block: '', driverName: drv ? drv.name : g.driverName, vehicle, companyName: company.name, companyId: company.id, parcels,
+            baseRate: computeBaseRate(company.name, vehicle, parcels), charge: Math.round((computeCharge(company.name, vehicle, parcels) + g.deduct) * 100) / 100,
+            bonus: 0, adjustment: g.deduct, notes: note, imileSerials: g.serials, paymentRef: await claimPaymentRef(date), status: 'Pending',
+            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: state.session ? state.session.name : '',
+          });
+        }
+        n++;
+      }
+      await saveDay(date, records);
+    }
+    return n;
+  }
+
   function entryUploadModal() {
     const u = entryUpload;
     const rows = u.rows;
@@ -2351,10 +2494,10 @@
   function driverCanWork() { return !state.session || state.session.role !== 'driver' || !state.onb || WORKING.includes(state.onb.status); }
 
   const ONB_STEPS = [
-    ['personal', 'Personal details'], ['contact', 'Contact & address'], ['vehicle', 'Vehicle'], ['emergency', 'Emergency contact'], ['documents', 'Documents'], ['review', 'Review & submit'],
+    ['personal', 'Personal details'], ['contact', 'Contact & address'], ['vehicle', 'Vehicle'], ['emergency', 'Emergency contact'], ['bank', 'Bank details'], ['documents', 'Documents'], ['review', 'Review & submit'],
   ];
   function stepDone(key, r) {
-    if (['personal', 'contact', 'vehicle', 'emergency'].includes(key)) return !r.profileMissing[key];
+    if (['personal', 'contact', 'vehicle', 'emergency', 'bank'].includes(key)) return !r.profileMissing[key];
     if (key === 'documents') return !r.docsMissing.length && !r.docsRejected.length && !r.docsExpired.length;
     return false;
   }
@@ -2475,7 +2618,7 @@
     const approvedLike = ['approved', 'compliance_overdue', 'suspended'].includes(s);
     const lockedProfile = !(editableApp || approvedLike);
     const lockedDocs = !(editableApp || approvedLike) || s === 'rejected';
-    if (!onbUi.step) onbUi.step = approvedLike ? 'documents' : (ONB_STEPS.find(([k]) => !stepDone(k, r)) || ONB_STEPS[5])[0];
+    if (!onbUi.step) onbUi.step = approvedLike ? 'documents' : (ONB_STEPS.find(([k]) => !stepDone(k, r)) || ONB_STEPS[ONB_STEPS.length - 1])[0];
     const steps = ONB_STEPS.filter(([k]) => !(approvedLike && k === 'review'));
     const stepper = `<nav class="stepper" aria-label="Application steps">${steps.map(([k, label], i) => `
       <button class="step ${onbUi.step === k ? 'active' : ''} ${stepDone(k, r) ? 'done' : ''}" data-action="onb-step" data-step="${k}">
@@ -2485,6 +2628,8 @@
     if (['personal', 'contact', 'vehicle', 'emergency'].includes(cur)) {
       const missing = r.profileMissing[cur];
       section = `<div class="card"><h2 class="card-title">${esc((ONB_STEPS.find(([k]) => k === cur) || [])[1])}</h2>${missing && !lockedProfile ? '<p class="helptext">Fill in every field to finish this section.</p>' : ''}${onbSectionForm(cur, p.driver, lockedProfile)}</div>`;
+    } else if (cur === 'bank') {
+      section = `<div class="card"><h2 class="card-title">Bank details</h2>${bankFormHtml(lockedProfile && !approvedLike)}</div>`;
     } else if (cur === 'documents') {
       section = `<div class="card"><h2 class="card-title">Documents</h2>${onbDocumentsHtml(p, lockedDocs, false)}</div>`;
     } else {
@@ -2508,6 +2653,39 @@
           <div class="card"><h3>History</h3>${historyHtml(p.history)}</div>
         </div>
       </div>`;
+  }
+
+
+  // Bank details (drivers in their application, labour on My pay slips). The
+  // server keeps them encrypted and apart from the profile; the person only ever
+  // sees the last 3 digits of their account number back.
+  const bankUi = { data: null, loading: false, editing: false };
+  async function loadMyBank(force) {
+    if (bankUi.loading || (bankUi.data && !force)) return;
+    bankUi.loading = true;
+    try { const r = await fetch('/api/bank/me', { credentials: 'same-origin', cache: 'no-store' }); bankUi.data = r.ok ? await r.json() : { set: false }; }
+    catch (e) { bankUi.data = { set: false }; }
+    finally { bankUi.loading = false; }
+    renderView();
+  }
+  function bankFormHtml(locked) {
+    if (!bankUi.data) { loadMyBank(); return '<p class="helptext">Loading…</p>'; }
+    const b = bankUi.data;
+    const privacy = '<p class="helptext">Your pay goes into this account. Only the office\u2019s payments team and Main Admins can see these details. They\u2019re stored encrypted, and you\u2019ll get an email if they\u2019re ever changed.</p>';
+    if (b.set && !bankUi.editing) {
+      return `${privacy}
+        <dl class="kv"><dt>Account name</dt><dd>${esc(b.accountName)}</dd><dt>BSB</dt><dd>${esc(b.bsb.length === 6 ? b.bsb.slice(0, 3) + '-' + b.bsb.slice(3) : b.bsb)}</dd><dt>Account number</dt><dd>${esc(b.account)}</dd></dl>
+        ${locked ? '' : '<div class="modal-actions" style="justify-content:flex-start;"><button class="btn" data-action="bank-edit">Change bank details</button></div>'}`;
+    }
+    return `${privacy}
+      <form data-onsubmit="bank-save" class="bank-form" autocomplete="off">
+        <div class="form-grid">
+          <div class="field" style="grid-column:1/-1;"><label class="field-label" for="bk-name">Account name</label><input id="bk-name" name="accountName" value="${esc(b.accountName || '')}" autocomplete="name" ${locked ? 'disabled' : ''} required></div>
+          <div class="field"><label class="field-label" for="bk-bsb">BSB</label><input id="bk-bsb" name="bsb" inputmode="numeric" placeholder="062-000" maxlength="7" value="${b.set ? esc(b.bsb.slice(0, 3) + '-' + b.bsb.slice(3)) : ''}" ${locked ? 'disabled' : ''} required></div>
+          <div class="field"><label class="field-label" for="bk-acc">Account number</label><input id="bk-acc" name="accountNumber" inputmode="numeric" maxlength="12" placeholder="${b.set ? 'Enter the full number again' : '12345678'}" ${locked ? 'disabled' : ''} required></div>
+        </div>
+        ${locked ? '' : `<div class="modal-actions" style="justify-content:flex-start;">${b.set ? '<button type="button" class="btn" data-action="bank-cancel">Cancel</button>' : ''}<button class="btn btn-primary" type="submit">Save bank details</button></div>`}
+      </form>`;
   }
 
   // Reviewers: applications, driver review, documents
@@ -2574,6 +2752,21 @@
     finally { reviewUi.loading = false; }
     if (String(state.route).startsWith('driver-review')) renderView();
   }
+  // Bank details on the driver's page: full numbers only for Main Admins with finance access.
+  const reviewBank = { id: '', data: null, loading: false };
+  function reviewBankHtml(id, d) {
+    const finance = state.session && state.session.role === 'admin' && hasPerm('finance.view');
+    if (!finance) return d.bankDetailsSet ? '<p>Added by the driver. Only Main Admins with finance access and the payments team can see them.</p>' : '<p class="txt-warn">Not added yet</p>';
+    if (reviewBank.id !== id) {
+      reviewBank.id = id; reviewBank.data = null; reviewBank.loading = true;
+      fetch('/api/bank/driver/' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' }).then((r) => r.json()).then((b) => { reviewBank.data = b; }).catch(() => { reviewBank.data = { set: false }; }).finally(() => { reviewBank.loading = false; if (String(state.route).startsWith('driver-review')) renderView(); });
+      return '<p class="helptext">Loading…</p>';
+    }
+    const b = reviewBank.data;
+    if (!b) return '<p class="helptext">Loading…</p>';
+    if (!b.set) return '<p class="txt-warn">Not added yet</p>';
+    return `<dl class="kv"><dt>Account name</dt><dd>${esc(b.accountName)}</dd><dt>BSB</dt><dd>${esc(b.bsb)}</dd><dt>Account</dt><dd>${esc(b.accountNumber)}</dd><dt>Last changed</dt><dd>${esc(fmtWhen(b.updatedAt))}${b.updatedBy ? ' by ' + esc(b.updatedBy) : ''}</dd></dl>`;
+  }
   function viewDriverReview() {
     const id = String(state.route).split('/')[1] || '';
     if (!id) return viewApplications();
@@ -2603,6 +2796,7 @@
         <div class="card"><h3>Contact</h3>${kv([['Mobile', d.mobile], ['Email', d.email], ['Address', [a.line1, a.line2, a.suburb, a.state, a.postcode].filter(Boolean).join(', ')]])}${r.profileMissing.contact ? '<p class="txt-warn">Not finished</p>' : ''}</div>
         <div class="card"><h3>Vehicle</h3>${kv([['Type', v.type], ['Registration', [v.rego, v.regoState].filter(Boolean).join(' · ')], ['Make & model', [v.make, v.model].filter(Boolean).join(' ')], ['Year', v.year], ['Colour', v.colour]])}${r.profileMissing.vehicle ? '<p class="txt-warn">Not finished</p>' : ''}</div>
         <div class="card"><h3>Emergency contact</h3>${kv([['Name', e.name], ['Relationship', e.relationship], ['Phone', e.phone]])}${r.profileMissing.emergency ? '<p class="txt-warn">Not finished</p>' : ''}</div>
+        <div class="card"><h3>Bank details</h3>${reviewBankHtml(id, d)}</div>
       </div>
       <div class="card" style="margin-top:16px;"><h3>Documents</h3>${onbDocumentsHtml(p, !(can('drivers.manage') || can('documents.review')), can('documents.review'))}</div>
       <div class="card" style="margin-top:16px;"><h3>History</h3>${historyHtml(p.history)}</div>`;
@@ -3064,6 +3258,113 @@
     } catch (e) { toast(e.message, 'err'); activityUi.entries = activityUi.entries || []; }
     finally { activityUi.loading = false; }
     if (state.route === 'activity') renderView();
+  }
+
+
+  // Pay run: everyone's pay for the chosen dates (all companies, or one), one card
+  // per person with their bank details. The payments team pays them, then marks
+  // them done; that marks the records and labour logs paid.
+  const payRunUi = { range: 'last-week', from: '', to: '', companyId: '', tab: 'unpaid', data: null, key: '', loading: false, open: new Set() };
+  function payRunDates() {
+    const today = new Date(); const mon = startOfWeek(today);
+    const add = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+    if (payRunUi.range === 'this-week') return { from: toDateStr(mon), to: toDateStr(add(mon, 6)) };
+    if (payRunUi.range === 'this-month') return { from: toDateStr(new Date(today.getFullYear(), today.getMonth(), 1)), to: toDateStr(new Date(today.getFullYear(), today.getMonth() + 1, 0)) };
+    if (payRunUi.range === 'last-month') return { from: toDateStr(new Date(today.getFullYear(), today.getMonth() - 1, 1)), to: toDateStr(new Date(today.getFullYear(), today.getMonth(), 0)) };
+    if (payRunUi.range === 'custom') return { from: payRunUi.from || toDateStr(add(mon, -7)), to: payRunUi.to || toDateStr(add(mon, -1)) };
+    return { from: toDateStr(add(mon, -7)), to: toDateStr(add(mon, -1)) };
+  }
+  async function loadPayRun(force) {
+    const { from, to } = payRunDates();
+    const key = `${from}|${to}|${payRunUi.companyId}`;
+    if (payRunUi.loading || (!force && payRunUi.key === key && payRunUi.data)) return;
+    payRunUi.loading = true; payRunUi.key = key;
+    try {
+      const r = await fetch(`/api/pay-run?from=${from}&to=${to}${payRunUi.companyId ? '&companyId=' + encodeURIComponent(payRunUi.companyId) : ''}`, { credentials: 'same-origin', cache: 'no-store' });
+      const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Could not load the pay run.');
+      payRunUi.data = d;
+    } catch (e) { toast(e.message, 'err'); payRunUi.data = payRunUi.data || { people: [], companies: [], total: 0, paid: 0, unpaid: 0 }; }
+    finally { payRunUi.loading = false; }
+    if (state.route === 'pay-run') renderView();
+  }
+  function viewPayRun() {
+    const { from, to } = payRunDates();
+    if (!payRunUi.data || payRunUi.key !== `${from}|${to}|${payRunUi.companyId}`) { loadPayRun(); if (!payRunUi.data) return `<div class="view-header"><div><h1>Pay run</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>`; }
+    const d = payRunUi.data;
+    const people = d.people.filter((p) => payRunUi.tab === 'all' || (payRunUi.tab === 'done' ? p.unpaid <= 0.004 : p.unpaid > 0.004));
+    const toPay = d.people.filter((p) => p.unpaid > 0.004).length;
+    const ranges = [['last-week', 'Last week'], ['this-week', 'This week'], ['last-month', 'Last month'], ['this-month', 'This month'], ['custom', 'Choose dates']];
+    const tab = (k, label, n) => `<button class="tab ${payRunUi.tab === k ? 'active' : ''}" data-action="payrun-tab" data-tab="${k}">${label} <span class="tab-count">${n}</span></button>`;
+    const copyBtn = (text, label) => `<button type="button" class="link-btn copy-btn" data-action="copy-text" data-text="${esc(text)}" aria-label="Copy ${esc(label)}">Copy</button>`;
+    const card = (p) => {
+      const open = payRunUi.open.has(p.key);
+      const unpaidIds = p.lines.filter((l) => !l.paid).map((l) => l.id);
+      const b = p.bank;
+      const lines = p.lines.map((l) => `<tr class="${l.paid ? 'row-muted' : ''}"><td class="nowrap">${pdfDate(l.date)}</td><td class="cell-wrap">${esc(l.companyName || '')}<div class="cell-sub">${esc([l.detail, l.kind === 'labour' ? `${(Number(l.qty) || 0).toFixed(2)} hours` : l.qty ? `${l.qty} parcels` : ''].filter(Boolean).join(' · '))}</div></td><td class="num"><strong>${fmtMoney(l.amount)}</strong><div class="cell-sub">${l.paid ? `<span class="pill pill-paid">Done</span>` : '<span class="pill pill-pending">To pay</span>'}</div></td><td class="cell-actions"><button class="btn btn-sm" data-action="payrun-mark" data-ids="${esc(l.id)}" data-paid="${l.paid ? '0' : '1'}">${l.paid ? 'Undo' : 'Done'}</button></td></tr>`).join('');
+      return `<div class="card payrun-card ${p.unpaid <= 0.004 ? 'is-done' : ''}">
+        <div class="payrun-head">
+          <div class="payrun-who">
+            <div class="cell-title">${esc(p.name)} <span class="role-badge">${p.kind === 'labour' ? 'Labour' : 'Driver'}</span></div>
+            <div class="cell-sub">${esc(p.companies.join(', '))} · ${p.lines.length} ${p.kind === 'labour' ? 'shift' : 'job'}${p.lines.length === 1 ? '' : 's'}</div>
+            ${b ? `<div class="payrun-bank"><span><span class="muted">Name</span> ${esc(b.accountName)} ${copyBtn(b.accountName, 'account name')}</span><span><span class="muted">BSB</span> ${esc(b.bsb)} ${copyBtn(b.bsb.replace('-', ''), 'BSB')}</span><span><span class="muted">Account</span> ${esc(b.accountNumber)} ${d.bankVisible ? copyBtn(b.accountNumber, 'account number') : ''}</span></div>`
+              : '<div class="payrun-bank"><span class="status-dot warn">No bank details yet</span></div>'}
+          </div>
+          <div class="payrun-amount">
+            <div class="muted">${p.unpaid > 0.004 ? 'To pay' : 'Paid'}</div>
+            <div class="payrun-big">${fmtMoney(p.unpaid > 0.004 ? p.unpaid : p.total)}</div>
+            ${p.unpaid > 0.004 && p.paid > 0 ? `<div class="cell-sub">of ${fmtMoney(p.total)}</div>` : ''}
+            ${unpaidIds.length ? `<button class="btn btn-primary btn-sm" data-action="payrun-mark" data-ids="${esc(unpaidIds.join(','))}" data-paid="1">Mark as done</button>` : `<span class="pill pill-paid">Done</span> <button class="btn btn-sm btn-ghost" data-action="payrun-mark" data-ids="${esc(p.lines.map((l) => l.id).join(','))}" data-paid="0">Undo</button>`}
+          </div>
+        </div>
+        <button type="button" class="link-btn" data-action="payrun-toggle" data-key="${esc(p.key)}">${open ? 'Hide' : 'Show'} ${p.lines.length} line${p.lines.length === 1 ? '' : 's'}</button>
+        ${open ? `<div class="table-wrap" style="margin-top:10px;"><table class="data mypay-table"><thead><tr><th>Date</th><th>Company and work</th><th class="num">Pay</th><th></th></tr></thead><tbody>${lines}</tbody></table></div>` : ''}
+      </div>`;
+    };
+    return `
+      <div class="view-header">
+        <div><h1>Pay run</h1><div class="sub">Everyone\u2019s pay for ${pdfDate(from)} to ${pdfDate(to)}. Pay each person, then mark them as done.</div></div>
+        <div class="view-actions"><button class="btn" data-action="payrun-excel" ${d.people.length ? '' : 'disabled'}>Download Excel</button></div>
+      </div>
+      <div class="payrun-filters">
+        <div class="seg">${ranges.map(([k, l]) => `<button type="button" aria-pressed="${payRunUi.range === k}" data-action="payrun-range" data-range="${k}">${l}</button>`).join('')}</div>
+        <select data-onchange="payrun-company" aria-label="Company"><option value="">All companies</option>${(d.companies || []).map((c) => `<option value="${esc(c.id)}" ${payRunUi.companyId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+      </div>
+      ${payRunUi.range === 'custom' ? `<div class="field-row" style="margin:0 0 14px;max-width:460px;"><div class="field"><label class="field-label" for="pr-from">From</label><input id="pr-from" type="date" value="${from}" data-onchange="payrun-date" data-field="from"></div><div class="field"><label class="field-label" for="pr-to">To</label><input id="pr-to" type="date" value="${to}" data-onchange="payrun-date" data-field="to"></div></div>` : ''}
+      <div class="grid-stats" style="margin-bottom:16px;">
+        <div class="stat-tile accent"><div class="stat-label">To pay</div><div class="stat-value">${fmtMoney(d.unpaid)}</div><div class="stat-sub">${toPay} ${toPay === 1 ? 'person' : 'people'}</div></div>
+        <div class="stat-tile"><div class="stat-label">Done</div><div class="stat-value">${fmtMoney(d.paid)}</div></div>
+        <div class="stat-tile"><div class="stat-label">Total pay</div><div class="stat-value">${fmtMoney(d.total)}</div><div class="stat-sub">${d.people.length} ${d.people.length === 1 ? 'person' : 'people'}</div></div>
+      </div>
+      <div class="tabs" role="tablist">${tab('unpaid', 'To pay', toPay)}${tab('done', 'Done', d.people.length - toPay)}${tab('all', 'All', d.people.length)}</div>
+      ${people.length ? people.map(card).join('') : `<div class="card"><p class="helptext">${d.people.length ? (payRunUi.tab === 'unpaid' ? 'Everyone is paid for these dates.' : 'Nobody here yet.') : 'No pay for these dates. Try other dates or another company.'}</p></div>`}
+      ${payRunUi.loading ? '<p class="helptext">Updating…</p>' : ''}`;
+  }
+  async function payRunExcel() {
+    const d = payRunUi.data; const { from, to } = payRunDates();
+    const ExcelJS = await excelLib();
+    const wb = new ExcelJS.Workbook(); wb.creator = state.settings.businessName || 'The Big Box Group';
+    const head = (row) => row.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF131F3C' } }; });
+    const ws = wb.addWorksheet('Pay run');
+    ws.columns = [{ width: 26 }, { width: 10 }, { width: 26 }, { width: 10 }, { width: 14 }, { width: 8 }, { width: 13 }, { width: 13 }, { width: 10 }];
+    ws.addRow([`${state.settings.businessName || 'The Big Box Group'}: pay run ${pdfDate(from)} to ${pdfDate(to)}`]).font = { bold: true, size: 13 };
+    ws.addRow([payRunUi.companyId ? ((d.companies || []).find((c) => c.id === payRunUi.companyId) || {}).name || '' : 'All companies']);
+    ws.addRow([]);
+    head(ws.addRow(['Name', 'Type', 'Account name', 'BSB', 'Account number', 'Lines', 'Total pay', 'To pay', 'Status']));
+    for (const p of d.people) {
+      const r = ws.addRow([p.name, p.kind === 'labour' ? 'Labour' : 'Driver', p.bank ? p.bank.accountName : '', p.bank ? p.bank.bsb : '', p.bank ? p.bank.accountNumber : '', p.lines.length, p.total, p.unpaid, p.unpaid > 0.004 ? 'To pay' : 'Done']);
+      r.getCell(5).numFmt = '@'; r.getCell(7).numFmt = r.getCell(8).numFmt = '"$"#,##0.00';
+    }
+    const t = ws.addRow(['Total', '', '', '', '', '', d.total, d.unpaid, '']); t.font = { bold: true }; t.getCell(7).numFmt = t.getCell(8).numFmt = '"$"#,##0.00';
+    const ws2 = wb.addWorksheet('Lines');
+    ws2.columns = [{ width: 13 }, { width: 26 }, { width: 22 }, { width: 22 }, { width: 10 }, { width: 12 }, { width: 10 }];
+    head(ws2.addRow(['Date', 'Name', 'Company', 'Details', 'Parcels/Hours', 'Pay', 'Status']));
+    for (const p of d.people) for (const l of p.lines) {
+      const [y, m, dd] = l.date.split('-').map(Number);
+      const r = ws2.addRow([new Date(Date.UTC(y, m - 1, dd)), p.name, l.companyName || '', l.detail || '', l.qty == null ? null : l.qty, l.amount, l.paid ? 'Done' : 'To pay']);
+      r.getCell(1).numFmt = 'dd/mm/yyyy'; r.getCell(6).numFmt = '"$"#,##0.00';
+    }
+    const buf = await wb.xlsx.writeBuffer();
+    await downloadBlobInBrowser(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Pay-run-${from}-to-${to}.xlsx`);
   }
 
   // Payment sheets: a Main Admin or Admin shares one company's pay for a date
@@ -3558,7 +3859,7 @@
 
   // View router
   const VIEWS = {
-    users: viewUsers, activity: viewActivity, account: viewAccount, enquiries: viewEnquiries, 'payment-sheets': viewPaymentSheets,
+    users: viewUsers, activity: viewActivity, account: viewAccount, enquiries: viewEnquiries, 'payment-sheets': viewPaymentSheets, 'pay-run': viewPayRun,
     onboarding: viewOnboarding, applications: viewApplications, documents: viewDocuments, 'driver-review': viewDriverReview,
     dashboard: viewDashboard, entry: viewEntry, records: viewRecords, drivers: viewDrivers, companies: viewCompanies,
     summary: viewSummary, export: viewExport, settings: viewSettings,
@@ -9429,7 +9730,11 @@
     }
     const pill = (isPaid) => (isPaid ? '<span class="pill pill-paid">Paid</span>' : '<span class="pill pill-pending">To be paid</span>');
     const rows = lines.map((l) => `<tr><td class="nowrap">${pdfDate(l.date)}</td><td class="cell-wrap">${esc(l.company)}<div class="cell-sub">${esc([l.detail, labour ? `${l.qty.toFixed(2)} hours` : l.qty ? `${l.qty} parcels` : ''].filter(Boolean).join(' · '))}</div></td><td class="num"><strong>${fmtMoney(l.amount)}</strong><div class="cell-sub">${pill(l.paid)}</div></td></tr>`).join('');
+    if (!bankUi.data) loadMyBank();
+    const bankCard = bankUi.data ? `<div class="card" style="margin-top:22px;" id="myBank"><h2 class="card-title">Where your pay goes</h2>${labour || bankUi.data.set ? bankFormHtml(false) : '<p class="helptext">Add your bank details in <button class="link-btn" data-action="nav" data-route="onboarding">My profile and documents</button>.</p>'}</div>` : '';
+    const bankNudge = bankUi.data && !bankUi.data.set ? `<div class="banner banner-warn" style="margin-bottom:14px;"><strong>Add your bank details so we can pay you</strong><span>${labour ? 'Add them under <strong>Where your pay goes</strong> at the bottom of this page.' : 'Open My profile and documents, then Bank details.'}</span></div>` : '';
     return `
+      ${bankNudge}
       <div class="view-header">
         <div><h1>My pay slips</h1><div class="sub">${labour ? 'Pay for your approved hours' : 'Pay for your deliveries'}, ready to download.</div></div>
       </div>
@@ -9446,7 +9751,8 @@
       ${weeks.length ? `<div class="section-title" style="margin-top:22px;"><h2>Recent weeks</h2></div>
         <div class="table-wrap"><table class="data mypay-table"><thead><tr><th>Week</th><th class="num">Pay</th><th></th></tr></thead><tbody>
         ${weeks.map((w) => `<tr><td class="cell-wrap">${pdfDate(w.wf)} to ${pdfDate(w.wt)}<div class="cell-sub">${w.n} ${labour ? 'shift' : 'job'}${w.n === 1 ? '' : 's'}</div></td><td class="num"><strong>${fmtMoney(w.total)}</strong><div class="cell-sub">${w.paid >= w.total - 0.005 ? '<span class="pill pill-paid">Paid</span>' : w.paid > 0 ? '<span class="pill pill-pending">Part paid</span>' : '<span class="pill pill-pending">To be paid</span>'}</div></td><td class="cell-actions"><button class="btn btn-sm" data-action="mypay-download" data-from="${w.wf}" data-to="${w.wt}">Pay slip</button></td></tr>`).join('')}
-        </tbody></table></div>` : ''}`;
+        </tbody></table></div>` : ''}
+      ${bankCard}`;
   }
   function drawLabourPaySlip(doc, me, from, to) {
     const s = state.settings;
@@ -10382,6 +10688,15 @@
         await downloadBlobInBrowser(await XL.workbookToBlob(wb), 'Daily entry template.xlsx');
       } catch (e) { toast(e.message || 'Could not make the template.', 'err'); }
     },
+    'imile-save': async (el) => {
+      el.disabled = true; el.textContent = 'Importing…';
+      try {
+        const n = await imileSave();
+        imileUpload = null; closeModal();
+        toast(`Imported ${n} driver-day${n === 1 ? '' : 's'} from the iMile bill.`, 'ok');
+        renderView();
+      } catch (e) { toast(e.message || 'Could not import the iMile bill.', 'err'); el.disabled = false; el.textContent = 'Import'; }
+    },
     'entry-upload-save': async (el) => {
       const rows = entryUpload ? entryUpload.rows.filter((r) => r.include) : [];
       if (!rows.length) return;
@@ -10411,6 +10726,14 @@
       el.value = '';
       if (!file) return;
       try {
+        const im = await readImileFile(file).catch(() => null);
+        if (im) {
+          if (!im.length) { toast('That iMile file has no bill lines.', 'err'); return; }
+          const guess = activeDeliveryCompanies().find((c) => /imile/i.test(c.name)) || (activeDeliveryCompanies().length === 1 ? activeDeliveryCompanies()[0] : null);
+          imileUpload = { fileName: file.name, rows: im, companyId: guess ? guess.id : '' };
+          imileModal();
+          return;
+        }
         const parsed = await readEntrySheet(file);
         if (!parsed.rows.length) { toast('No rows with a driver name were found in that file.', 'err'); return; }
         entryUpload = { fileName: file.name, rows: prepareUploadRows(parsed) };
@@ -10418,6 +10741,16 @@
       } catch (e) {
         toast(e && e.message ? e.message : 'That file could not be read.', 'err');
       }
+    },
+    'imile-company': (el) => { imileUpload.companyId = el.value; imileUpload.plan = null; imilePlan().list.forEach(() => {}); imileModal(); },
+    'imile-pick': (el) => {
+      const g = imileUpload && imileUpload.plan && imileUpload.plan.list[Number(el.dataset.i)];
+      if (!g) return;
+      imileUpload.picks = imileUpload.picks || {}; imileUpload.picks[g.key] = el.checked;
+      const picked = imileUpload.plan.list.filter((x) => (imileUpload.picks[x.key] != null ? imileUpload.picks[x.key] : x.include)).length;
+      const btn = document.querySelector('[data-action="imile-save"]');
+      if (btn) { btn.textContent = `Import ${picked} driver-day${picked === 1 ? '' : 's'}`; btn.disabled = !picked || !imileUpload.plan.company; }
+      el.closest('tr').classList.toggle('row-muted', !el.checked);
     },
     'entry-upload-pick': (el) => {
       const r = entryUpload && entryUpload.rows[Number(el.dataset.i)];
@@ -10501,6 +10834,54 @@
   });
   Object.assign(CHANGE_HANDLERS, {
     'mypay-date': (el) => { myPayUi[el.dataset.field] = el.value; renderView(); },
+  });
+  Object.assign(ACTIONS, {
+    'bank-edit': () => { bankUi.editing = true; renderView(); },
+    'bank-cancel': () => { bankUi.editing = false; renderView(); },
+  });
+  Object.assign(SUBMIT_HANDLERS, {
+    'bank-save': async (form) => {
+      const fd = new FormData(form);
+      const body = { accountName: String(fd.get('accountName') || '').trim(), bsb: String(fd.get('bsb') || ''), accountNumber: String(fd.get('accountNumber') || '') };
+      try {
+        const r = await fetch('/api/bank/me', { method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-requested-with': 'uma' }, body: JSON.stringify(body) });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || 'Could not save your bank details.');
+        bankUi.data = data; bankUi.editing = false;
+        toast('Bank details saved.', 'ok');
+        if (isDriverRole() && state.route === 'onboarding') {
+          await loadOnboarding();
+          if (!['approved', 'compliance_overdue', 'suspended'].includes(onbStatus())) { const idx = ONB_STEPS.findIndex(([k]) => k === 'bank'); onbUi.step = (ONB_STEPS.slice(idx + 1).find(([k]) => !stepDone(k, state.onb.readiness)) || ONB_STEPS[idx + 1])[0]; }
+          renderSidebar();
+        }
+        renderView(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (e) { toast(e.message, 'err'); }
+    },
+  });
+
+  Object.assign(ACTIONS, {
+    'payrun-range': (el) => { payRunUi.range = el.dataset.range; renderView(); },
+    'payrun-tab': (el) => { payRunUi.tab = el.dataset.tab; renderView(); },
+    'payrun-toggle': (el) => { const k = el.dataset.key; if (payRunUi.open.has(k)) payRunUi.open.delete(k); else payRunUi.open.add(k); renderView(); },
+    'payrun-mark': async (el) => {
+      const ids = String(el.dataset.ids || '').split(',').filter(Boolean); const paid = el.dataset.paid === '1';
+      const { from, to } = payRunDates();
+      el.disabled = true;
+      try {
+        const r = await psFetch('/api/pay-run/paid', { from, to, lineIds: ids, paid });
+        toast(r.changed ? (paid ? `Marked as done: ${fmtMoney(r.amount)}.` : 'Marked as not paid.') : 'Nothing changed.', 'ok');
+        await loadPayRun(true);
+      } catch (e) { toast(e.message, 'err'); if (el.isConnected) el.disabled = false; }
+    },
+    'payrun-excel': async () => { try { await payRunExcel(); } catch (e) { toast(e.message || 'Could not make the Excel file.', 'err'); } },
+    'copy-text': async (el) => {
+      try { await navigator.clipboard.writeText(el.dataset.text || ''); toast('Copied.', 'ok'); }
+      catch (e) { toast('Could not copy. Select it and copy it by hand.', 'err'); }
+    },
+  });
+  Object.assign(CHANGE_HANDLERS, {
+    'payrun-company': (el) => { payRunUi.companyId = el.value; renderView(); },
+    'payrun-date': (el) => { payRunUi[el.dataset.field] = el.value; renderView(); },
   });
 
   boot();
