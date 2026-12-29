@@ -146,8 +146,23 @@ describe('login levels and payment sheets', () => {
     assert.equal((await pay.client.get(`/api/pay-run?from=2026-12-01&to=2026-12-07&companyId=${amz}`)).data.people.map((x: any) => x.name).join(), 'Priya Shah');
     // marking a whole person done
     const ids = r.lines.filter((l: any) => !l.paid).map((l: any) => l.id);
+    const sentBefore = t.env.mail.sent.length;
     const done = await pay.client.post('/api/pay-run/paid', { from: '2026-12-01', to: '2026-12-07', lineIds: ids });
     assert.equal(done.data.changed, ids.length);
+    assert.equal(done.data.emailed, 1);
+    const mails = t.env.mail.sent.slice(sentBefore);
+    const toDriver = mails.find((m) => m.to === 'ramesh@example.com');
+    assert.ok(toDriver && /Payment sent: \$/.test(toDriver.subject), 'the driver gets a payment confirmation');
+    assert.match(toDriver!.text, /account ending 344/);
+    assert.doesNotMatch(toDriver!.text, /11223344/, 'the full account number is never emailed');
+    const receipt = mails.find((m) => m.to === 'pat@example.com');
+    assert.ok(receipt && /Payment confirmation/.test(receipt.subject), 'the payments person gets a receipt');
+    assert.match(receipt!.text, /Ramesh Kumar/);
+    // undoing sends nothing
+    const n0 = t.env.mail.sent.length;
+    await pay.client.post('/api/pay-run/paid', { from: '2026-12-01', to: '2026-12-07', lineIds: ids, paid: false });
+    assert.equal(t.env.mail.sent.length, n0);
+    await pay.client.post('/api/pay-run/paid', { from: '2026-12-01', to: '2026-12-07', lineIds: ids });
     assert.equal((await pay.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).data.people.find((x: any) => x.name === 'Ramesh Kumar').unpaid, 0);
     // who can't see it
     assert.equal((await sub.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).status, 403);

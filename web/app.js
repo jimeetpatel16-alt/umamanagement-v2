@@ -3444,6 +3444,11 @@
     ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
     return ws;
   }
+  function paidEmailNote(r) {
+    if (!r || !r.changed) return '';
+    const missed = (r.noEmail || []);
+    return r.emailed ? ` Confirmation emailed to ${r.emailed} ${r.emailed === 1 ? 'person' : 'people'}${missed.length ? `; no email for ${missed.slice(0, 3).join(', ')}${missed.length > 3 ? ' and others' : ''}` : ''}.` : missed.length ? ` No email on file for ${missed.slice(0, 3).join(', ')}${missed.length > 3 ? ' and others' : ''}, so no confirmation was sent.` : '';
+  }
   async function payRunExcel() {
     const d = payRunUi.data; const { from, to } = payRunDates();
     const ExcelJS = await excelLib();
@@ -10901,7 +10906,7 @@
       try {
         const r = await psFetch(`/api/payment-sheets/${encodeURIComponent(psUi.open)}/paid`, { lineIds: ids, paid });
         psUi.picked = new Set();
-        toast(r.changed ? `${r.changed} line${r.changed === 1 ? '' : 's'} marked ${paid ? 'paid' : 'not paid'}.` : 'Nothing changed.', 'ok');
+        toast(r.changed ? `${r.changed} line${r.changed === 1 ? '' : 's'} marked ${paid ? 'paid' : 'not paid'}.${paid ? paidEmailNote(r) : ''}` : 'Nothing changed.', 'ok');
         await loadPaymentSheet(psUi.open);
       } catch (e) { toast(e.message, 'err'); }
     },
@@ -10980,7 +10985,7 @@
       el.disabled = true;
       try {
         const r = await psFetch('/api/pay-run/paid', { from, to, lineIds: ids, paid });
-        toast(r.changed ? (paid ? `Marked as done: ${fmtMoney(r.amount)}.` : 'Marked as not paid.') : 'Nothing changed.', 'ok');
+        toast(r.changed ? (paid ? `Marked as done: ${fmtMoney(r.amount)}.${paidEmailNote(r)}` : 'Marked as not paid.') : 'Nothing changed.', 'ok');
         await loadPayRun(true);
       } catch (e) { toast(e.message, 'err'); if (el.isConnected) el.disabled = false; }
     },

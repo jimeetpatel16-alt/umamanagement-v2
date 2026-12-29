@@ -75,9 +75,10 @@ async function markLines(env: AppEnv, account: Account, chosen: Line[], paid: bo
   const at = env.clock().toISOString();
   const byDay = new Map<string, Set<string>>();
   let changed = 0, amount = 0;
+  const done: Line[] = [];
   for (const l of chosen) {
     if (l.paid === paid) continue;
-    changed++; amount += l.amount;
+    changed++; amount += l.amount; done.push(l);
     if (l.kind === 'labour') {
       const logId = l.id.slice('labour:'.length);
       const g = await env.store.get('labourLogs', logId);
@@ -97,9 +98,76 @@ async function markLines(env: AppEnv, account: Account, chosen: Line[], paid: bo
       : r);
     await env.store.put('days', day, { ...d.data, records, updatedAt: at });
   }
-  return { changed, amount: round(amount) };
+  return { changed, amount: round(amount), done };
 }
 const aud = (n: number) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
+
+const shortDate = (d: string) => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
+const dateSpan = (ls: Line[]) => { const ds = ls.map((l) => l.date).sort(); return ds[0] === ds[ds.length - 1] ? shortDate(ds[0]) : `${shortDate(ds[0])} to ${shortDate(ds[ds.length - 1])}`; };
+
+/** The email address for a driver or worker: their profile, else their login. */
+async function personEmail(env: AppEnv, ref: { kind: 'driver' | 'labour'; id: string } | null) {
+  if (!ref) return '';
+  const rec = await env.store.get(ref.kind === 'driver' ? 'drivers' : 'labour', ref.id);
+  const own = String(rec?.data?.email || '').trim();
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(own)) return own;
+  const login = (await env.store.list('staff')).find((st) => String(st.data?.[ref.kind === 'driver' ? 'driverId' : 'labourId'] || '') === ref.id && st.data?.active !== false);
+  const e = String(login?.data?.email || '').trim();
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) ? e : '';
+}
+
+/**
+ * After lines are marked paid: each driver or worker gets a payment confirmation
+ * (amount, dates, the account it went to), and the person who marked them gets a
+ * receipt listing everyone paid and who was emailed. Best-effort: a failed email
+ * never undoes the payment.
+ */
+async function sendPaidEmails(env: AppEnv, account: Account, done: Line[]) {
+  if (!done.length) return { emailed: 0, noEmail: [] as string[] };
+  const base = env.config.publicUrl || '';
+  const people = await groupPeople(env, done, true);
+  let emailed = 0; const noEmail: string[] = []; const summary: [string, string][] = [];
+  for (const p of people) {
+    const total = round(p.total);
+    const to = await personEmail(env, p.ref);
+    let sent = false;
+    if (to) {
+      const lines = [...p.lines].sort((a: Line, b: Line) => a.date.localeCompare(b.date));
+      const rows: [string, string][] = [
+        ['Amount paid', aud(total)],
+        ['For work on', dateSpan(lines)],
+        [p.kind === 'labour' ? 'Shifts' : 'Jobs', String(lines.length)],
+        ...(p.bank ? [['Paid into', `${p.bank.accountName}, BSB ${p.bank.bsb}, account ending ${String(p.bank.accountNumber).slice(-3)}`] as [string, string]] : []),
+        ['Paid on', new Date(env.clock()).toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Australia/Sydney' })],
+      ];
+      const detail: [string, string][] = lines.slice(0, 14).map((l: Line) => [`${shortDate(l.date)}${l.companyName ? ` \u00b7 ${l.companyName}` : ''}`, aud(l.amount)]);
+      if (lines.length > 14) detail.push([`and ${lines.length - 14} more`, '']);
+      sent = await sendEmail(env, to, `Payment sent: ${aud(total)}`, {
+        preheader: `We\u2019ve paid you ${aud(total)} for ${dateSpan(lines)}.`,
+        greeting: `Hi ${String(p.name).split(' ')[0]},`,
+        heading: `You\u2019ve been paid ${aud(total)}`,
+        intro: ['Your pay has been sent. Banks can take 1 to 2 business days to show it in your account.'],
+        rows: [...rows, ...detail],
+        button: base ? { label: 'See your pay slips', url: `${base}/#my-payslips` } : undefined,
+        note: 'If the amount or the account looks wrong, reply to this email or call the office straight away.',
+      }).catch(() => false);
+    }
+    if (sent) emailed++; else noEmail.push(p.name);
+    summary.push([p.name, `${aud(total)} \u00b7 ${sent ? 'emailed' : to ? 'email failed' : 'no email on file'}`]);
+  }
+  if (account.email) {
+    const all = round(done.reduce((t, l) => t + l.amount, 0));
+    await sendEmail(env, account.email, `Payment confirmation: ${people.length} ${people.length === 1 ? 'person' : 'people'}, ${aud(all)}`, {
+      preheader: `You marked ${aud(all)} as paid.`,
+      heading: 'Payments marked as done',
+      intro: [`You marked ${done.length} line${done.length === 1 ? '' : 's'} as paid, ${aud(all)} in total. ${emailed === people.length ? 'Everyone paid has been sent a confirmation email.' : `${emailed} of ${people.length} people were sent a confirmation email.`}`],
+      rows: [...summary, ['Total', aud(all)]],
+      button: base ? { label: 'Open the pay run', url: `${base}/#pay-run` } : undefined,
+      after: noEmail.length ? [`No confirmation could be emailed to ${noEmail.join(', ')}. Let them know another way, or add their email to their profile.`] : [],
+    }).catch(() => false);
+  }
+  return { emailed, noEmail };
+}
 
 /** The lines on a sheet, worked out from the live data. */
 async function sheetLines(env: AppEnv, sheet: any): Promise<{ lines: Line[]; company: any }> {
@@ -219,12 +287,13 @@ export async function paymentRoutes(request: Request, env: AppEnv, path: string,
     const { lines } = await sheetLines(env, doc.data);
     const chosen = lines.filter((l) => ids.has(l.id));
     if (chosen.length !== ids.size) return fail('Some of those lines are no longer on this sheet. Refresh and try again.', 409);
-    const { changed, amount } = await markLines(env, account, chosen, paid);
+    const { changed, amount, done } = await markLines(env, account, chosen, paid);
+    const mail = paid ? await sendPaidEmails(env, account, done) : { emailed: 0, noEmail: [] };
     if (changed) {
       await logActivity(env, account, { action: 'update', entity: SHEETS, entityId: doc.id,
         summary: `${account.name} marked ${changed} line${changed === 1 ? '' : 's'} (${amount.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' })}) ${paid ? 'paid' : 'not paid'} on "${doc.data.title}"`, companyIds: [doc.data.companyId], ip });
     }
-    return json({ ok: true, changed });
+    return json({ ok: true, changed, emailed: mail.emailed, noEmail: mail.noEmail });
   }
   return null;
 }
@@ -246,7 +315,7 @@ async function groupPeople(env: AppEnv, lines: Line[], showBank: boolean) {
     const out: any[] = [];
     for (const p of people.values()) {
       const bank = p.ref ? await readBank(env, p.ref.kind, p.ref.id) : null;
-      out.push({ key: p.key, name: p.name, kind: p.kind, companies: [...p.companies].filter(Boolean), lines: p.lines, total: round(p.total), paid: round(p.paid), unpaid: round(p.total - p.paid),
+      out.push({ key: p.key, name: p.name, kind: p.kind, ref: p.ref, companies: [...p.companies].filter(Boolean), lines: p.lines, total: round(p.total), paid: round(p.paid), unpaid: round(p.total - p.paid),
         bank: bank ? (showBank ? { accountName: bank.accountName, bsb: formatBsb(bank.bsb), accountNumber: bank.accountNumber } : { accountName: bank.accountName, bsb: formatBsb(bank.bsb), accountNumber: `\u2022\u2022\u2022\u2022${bank.accountNumber.slice(-3)}` }) : null });
     }
     out.sort((a, b) => a.name.localeCompare(b.name));
@@ -281,14 +350,15 @@ async function payRunRoutes(request: Request, env: AppEnv, path: string, method:
     if (!ids.size) return fail('Tick the lines to mark.');
     const chosen = (await runLines(env, from, to)).filter((l) => ids.has(l.id));
     if (chosen.length !== ids.size) return fail('Some of those lines have changed. Refresh and try again.', 409);
-    const { changed, amount } = await markLines(env, account, chosen, paid);
+    const { changed, amount, done } = await markLines(env, account, chosen, paid);
+    const mail = paid ? await sendPaidEmails(env, account, done) : { emailed: 0, noEmail: [] as string[] };
     if (changed) {
       const names = [...new Set(chosen.map((l) => l.name))];
       await logActivity(env, account, { action: 'update', entity: 'payRun', entityId: `${from}_${to}`,
         summary: `${account.name} marked ${changed} line${changed === 1 ? '' : 's'} (${aud(amount)}) ${paid ? 'done (paid)' : 'not paid'} for ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`,
         companyIds: [...new Set(chosen.map((l) => l.companyId).filter(Boolean) as string[])], ip: clientIp(request) });
     }
-    return json({ ok: true, changed, amount });
+    return json({ ok: true, changed, amount, emailed: mail.emailed, noEmail: mail.noEmail });
   }
   return null;
 }
