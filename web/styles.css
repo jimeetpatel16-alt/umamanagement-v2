@@ -1,48 +1,46 @@
 /* UMA Management
  *
- * Type is Overpass, an open version of Highway Gothic, the lettering used on
- * road signs. It stays readable at a glance on a phone in a van, and the
- * figures line up in tables.
- *
- * Colour: a charcoal menu and courier orange for actions and where you are.
+ * Type is Poppins, with a navy menu and orange for actions and where you are,
+ * to match the UMA Management Services website (umamanagement.com.au).
  * The bright orange is only for marks; buttons use a deeper orange so white
  * text on them stays readable. Green means good news (paid, approved, profit),
  * amber means "look at this today", red means a problem.
  */
 
-@font-face { font-family: "Overpass"; src: url("fonts/overpass-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "Overpass"; src: url("fonts/overpass-latin-400-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
-@font-face { font-family: "Overpass"; src: url("fonts/overpass-latin-600-normal.woff2") format("woff2"); font-weight: 500 600; font-style: normal; font-display: swap; }
-@font-face { font-family: "Overpass"; src: url("fonts/overpass-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
-@font-face { font-family: "Overpass"; src: url("fonts/overpass-latin-800-normal.woff2") format("woff2"); font-weight: 800; font-style: normal; font-display: swap; }
+
+@font-face { font-family: "Poppins"; src: url("fonts/poppins-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Poppins"; src: url("fonts/poppins-latin-500-normal.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "Poppins"; src: url("fonts/poppins-latin-600-normal.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Poppins"; src: url("fonts/poppins-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Poppins"; src: url("fonts/poppins-latin-800-normal.woff2") format("woff2"); font-weight: 800; font-style: normal; font-display: swap; }
 
 :root {
   color-scheme: light;
 
-  --bg: #f1efec;
+  --bg: #f3f4f7;
   --surface: #ffffff;
-  --surface-2: #f8f7f5;
-  --surface-3: #eae7e3;
-  --line: #dedad5;
-  --line-strong: #c4bfb8;
+  --surface-2: #f7f8fa;
+  --surface-3: #e8ebf1;
+  --line: #dde1e8;
+  --line-strong: #c2c8d3;
 
-  --ink: #1e2327;
-  --ink-2: #4b545b;
-  --ink-3: #6b747b;
+  --ink: #131f3c;
+  --ink-2: #47516a;
+  --ink-3: #69727d;
 
-  --brand: #c9470c;
-  --brand-bright: #e8590c;
-  --brand-dark: #a33a09;
-  --brand-tint: #fdeee4;
+  --brand: #df5d1c;
+  --brand-bright: #ff824a;
+  --brand-dark: #b8491a;
+  --brand-tint: #fff0e7;
 
   --ok: #1f7a4d;
   --ok-dark: #17603c;
   --ok-tint: #e2f1e8;
 
-  --nav: #22262b;
-  --nav-2: #2d3238;
-  --nav-ink: #c9cdd2;
-  --nav-ink-2: #8b9199;
+  --nav: #131f3c;
+  --nav-2: #1f2c4f;
+  --nav-ink: #c3c8d4;
+  --nav-ink-2: #8f98ab;
 
   --amber: #c98a0b;
   --amber-tint: #fbf1d9;
@@ -59,7 +57,7 @@
   --radius-lg: 10px;
   --shadow-pop: 0 12px 32px -12px rgba(20, 28, 24, .35);
 
-  --font: "Overpass", "Segoe UI", Roboto, system-ui, sans-serif;
+  --font: "Poppins", "Segoe UI", Roboto, system-ui, sans-serif;
 }
 
 /* Base */
@@ -976,3 +974,14 @@ table.data.compact-table td.num, table.data.compact-table th.num { width: 72px; 
 .auth-logo .brand-mark { background: var(--brand-bright); }
 td.cell-actions { white-space: normal; min-width: 150px; }
 td.cell-actions .btn { margin: 2px 0; }
+.row-unread td:first-child { box-shadow: inset 3px 0 0 var(--brand-bright); font-weight: 600; }
+.enq-detail { margin-top: 10px; } .enq-table td { vertical-align: top; } .enq-table td.cell-wrap { white-space: normal; min-width: 220px; }
+@media (max-width: 640px) {
+  .enq-table thead { display: none; }
+  .enq-table, .enq-table tbody, .enq-table tr, .enq-table td { display: block; width: 100%; }
+  .enq-table tr { padding: 12px 14px; border-top: 1px solid var(--line); }
+  .enq-table td { border: 0 !important; padding: 2px 0 !important; white-space: normal !important; min-width: 0 !important; }
+  .enq-table td:last-child { padding-top: 8px !important; }
+  .enq-table .row-unread, .enq-table tr.row-unread { box-shadow: inset 3px 0 0 var(--brand-bright); }
+  .enq-table tr.row-unread td:first-child { box-shadow: none; }
+}

@@ -498,6 +498,7 @@
     { id: 'invoices', group: 'Money', label: 'Invoices', roles: ['admin', 'manager'] },
     { id: 'companies', group: 'Admin', label: 'Companies', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'activity', group: 'Admin', label: 'Activity log', roles: ['admin', 'manager', 'subadmin'] },
+    { id: 'enquiries', group: 'Admin', label: 'Website enquiries', roles: ['admin'] },
     { id: 'users', group: 'Admin', label: 'Users and access', roles: ['admin'], perm: 'users.manage' },
     { id: 'settings', group: 'Admin', label: 'Settings', roles: ['admin'], perm: 'settings.manage' },
     { id: 'onboarding', label: 'My application', roles: ['driver'] },
@@ -3010,6 +3011,70 @@
     finally { activityUi.loading = false; }
     if (state.route === 'activity') renderView();
   }
+  // Website enquiries: "Hire a labourer", "Register for work" and newsletter
+  // sign-ups sent from the public home page. Each is also emailed to the office.
+  const enqUi = { rows: null, loading: false, kind: '', open: '' };
+  async function loadEnquiries() {
+    enqUi.loading = true;
+    try {
+      const r = await fetch('/api/public/enquiries', { credentials: 'same-origin' });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || 'Could not load website enquiries.');
+      enqUi.rows = body.enquiries;
+    } catch (e) { toast(e.message, 'err'); enqUi.rows = enqUi.rows || []; }
+    finally { enqUi.loading = false; }
+    if (state.route === 'enquiries') renderView();
+  }
+  async function enquiryUpdate(body) {
+    const r = await fetch('/api/public/enquiries', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-requested-with': 'uma' }, body: JSON.stringify(body) });
+    if (!r.ok) { const b = await r.json().catch(() => ({})); throw new Error(b.error || 'That did not work.'); }
+  }
+  const ENQ_LABELS = { name: 'Name', phone: 'Phone', email: 'Email', location: 'Location', service: 'Service', time: 'Time', date: 'Date', note: 'Note',
+    firstName: 'First name', lastName: 'Last name', street: 'Street address', street2: 'Address line 2', suburb: 'Suburb', state: 'State', postcode: 'Postcode', country: 'Country',
+    mobile: 'Mobile', alternate: 'Alternate', emergency: 'Emergency contact', hours: 'Availability (hours)', workRights: 'Work rights', role: 'Work wanted' };
+  function enquiryWho(e) { const f = e.fields || {}; return e.kind === 'job' ? `${f.firstName || ''} ${f.lastName || ''}`.trim() : e.kind === 'hire' ? f.name : f.email; }
+  function viewEnquiries() {
+    if (enqUi.rows === null) { if (!enqUi.loading) loadEnquiries(); return `<div class="view-header"><div><h1>Website enquiries</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>`; }
+    const rows = enqUi.rows.filter((e) => !enqUi.kind || e.kind === enqUi.kind);
+    const unread = enqUi.rows.filter((e) => !e.read).length;
+    const tab = (k, label) => `<button type="button" aria-pressed="${enqUi.kind === k}" data-action="enq-kind" data-kind="${k}">${label}</button>`;
+    const body = rows.map((e) => {
+      const f = e.fields || {};
+      const open = enqUi.open === e.id;
+      const contact = [f.phone || f.mobile, f.email].filter(Boolean).map(esc).join(' · ');
+      const what = e.kind === 'hire' ? esc(f.service || '') + (f.location ? ` in ${esc(f.location)}` : '') : e.kind === 'job' ? esc([f.role || 'Any work', f.suburb, f.workRights].filter(Boolean).join(', ')) : 'Newsletter';
+      return `<tr class="${e.read ? '' : 'row-unread'}">
+        <td class="nowrap">${fmtWhen(e.at)}${e.emailed ? '' : '<div class="cell-sub"><span class="status-dot warn">Email not sent</span></div>'}</td>
+        <td><span class="pill ${e.kind === 'hire' ? 'pill-paid' : e.kind === 'job' ? 'pill-pending' : ''}">${e.kind === 'hire' ? 'Hire request' : e.kind === 'job' ? 'Job application' : 'Newsletter'}</span></td>
+        <td><div class="cell-title">${esc(enquiryWho(e) || '')}</div><div class="cell-sub">${contact}</div></td>
+        <td class="cell-wrap">${what}${open ? `<dl class="kv enq-detail">${Object.keys(f).filter((k) => f[k]).map((k) => `<dt>${esc(ENQ_LABELS[k] || k)}</dt><dd style="white-space:pre-wrap;">${esc(f[k])}</dd>`).join('')}</dl>` : ''}</td>
+        <td class="nowrap"><button class="btn btn-sm" data-action="enq-open" data-id="${esc(e.id)}">${open ? 'Hide' : 'Open'}</button> <button class="btn btn-sm btn-ghost" data-action="enq-delete" data-id="${esc(e.id)}">Delete</button></td>
+      </tr>`;
+    }).join('');
+    return `
+      <div class="view-header">
+        <div><h1>Website enquiries</h1><div class="sub">Sent from the forms on your home page${unread ? ` · ${unread} new` : ''}. Each one is also emailed to the office.</div></div>
+        <div class="view-actions"><button class="btn" data-action="enq-refresh">Refresh</button></div>
+      </div>
+      <div class="seg" style="margin-bottom:14px;">${tab('', 'All')}${tab('hire', 'Hire requests')}${tab('job', 'Job applications')}${tab('newsletter', 'Newsletter')}</div>
+      <div>${rows.length ? `<div class="table-wrap"><table class="data enq-table"><thead><tr><th>When</th><th>Type</th><th>From</th><th>Details</th><th></th></tr></thead><tbody>${body}</tbody></table></div>` : '<div class="card"><p class="helptext">Nothing here yet. Enquiries from the website will show up here.</p></div>'}</div>`;
+  }
+  const ENQ_ACTIONS = {
+    'enq-refresh': () => { enqUi.rows = null; renderView(); },
+    'enq-kind': (el) => { enqUi.kind = el.dataset.kind || ''; renderView(); },
+    'enq-open': async (el) => {
+      const id = el.dataset.id; enqUi.open = enqUi.open === id ? '' : id;
+      const row = enqUi.rows.find((r) => r.id === id);
+      if (row && !row.read && enqUi.open) { row.read = true; enquiryUpdate({ id, read: true }).catch(() => {}); }
+      renderView();
+    },
+    'enq-delete': async (el) => {
+      if (!await confirmDialog('Delete this enquiry? It can\u2019t be brought back.', { okLabel: 'Delete', danger: true })) return;
+      try { await enquiryUpdate({ id: el.dataset.id, delete: true }); enqUi.rows = enqUi.rows.filter((r) => r.id !== el.dataset.id); toast('Enquiry deleted.', 'ok'); renderView(); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+  };
+
   function viewActivity() {
     if (activityUi.entries === null) { if (!activityUi.loading) loadActivity(); return `<div class="view-header"><div><h1>Activity log</h1></div></div><div class="card"><p class="helptext">Loading activity…</p></div>`; }
     const people = state.staff.filter((s) => ELEVATED.includes(s.role) || s.role === 'driver');
@@ -3257,7 +3322,7 @@
 
   // View router
   const VIEWS = {
-    users: viewUsers, activity: viewActivity, account: viewAccount,
+    users: viewUsers, activity: viewActivity, account: viewAccount, enquiries: viewEnquiries,
     onboarding: viewOnboarding, applications: viewApplications, documents: viewDocuments, 'driver-review': viewDriverReview,
     dashboard: viewDashboard, entry: viewEntry, records: viewRecords, drivers: viewDrivers, companies: viewCompanies,
     summary: viewSummary, export: viewExport, settings: viewSettings,
@@ -7479,7 +7544,7 @@
       catch (e) { toast(e.message, 'err'); }
     },
   };
-  Object.assign(ACTIONS, USER_ACTIONS, ONB_ACTIONS, PLATFORM_ACTIONS);
+  Object.assign(ACTIONS, USER_ACTIONS, ONB_ACTIONS, PLATFORM_ACTIONS, ENQ_ACTIONS);
   Object.assign(SUBMIT_HANDLERS, USER_SUBMITS, ONB_SUBMITS, PLATFORM_SUBMITS);
   Object.assign(CHANGE_HANDLERS, USER_CHANGES, ONB_CHANGES, PLATFORM_CHANGES);
   // Remember the Start/Finish choices on an unfinished route too.
@@ -7546,7 +7611,7 @@
 
   // Public home page for signed-out visitors (markup in index.html).
   const homeEl = () => document.getElementById('home');
-  const HOME_ANCHORS = ['about', 'services', 'hire', 'contact'];
+  const HOME_ANCHORS = ['about', 'services', 'contact'];
   function showHome(anchor) {
     const home = homeEl(); if (!home) return false;
     document.getElementById('shell').classList.add('hidden');
@@ -7573,14 +7638,60 @@
     if (h === 'login' || state.accountSetupRequired || !homeEl()) return openLoginFromHome();
     showHome(HOME_ANCHORS.includes(h) ? h : '');
   }
+  // Website pop-up forms ("Hire a labourer" from a service card, "Register for work").
+  function openHomeModal(which, service) {
+    const m = document.getElementById('homeModal'); if (!m) return;
+    m.querySelectorAll('[data-modal]').forEach((d) => { d.hidden = d.getAttribute('data-modal') !== which; });
+    m.querySelector('.u-modal-card').classList.toggle('light', which === 'job');
+    const form = m.querySelector(`[data-modal="${which}"] form`);
+    const msg = form.querySelector('.u-form-msg'); msg.textContent = ''; msg.className = 'u-form-msg';
+    if (service) { const sel = form.querySelector('[name=service]'); if (sel) sel.value = service; }
+    m.hidden = false; document.body.style.overflow = 'hidden';
+    const first = form.querySelector('input:not(.u-hp), select'); if (first) first.focus();
+  }
+  function closeHomeModal() { const m = document.getElementById('homeModal'); if (m && !m.hidden) { m.hidden = true; document.body.style.overflow = ''; } }
+  const HOME_OK = {
+    hire: 'Thank you. Your request has been sent and our team will contact you shortly.',
+    job: 'Thank you for registering. Our team will be in touch when a suitable role comes up.',
+    newsletter: 'Thanks, you\u2019re subscribed.',
+  };
+  document.addEventListener('submit', async (e) => {
+    const form = e.target.closest && e.target.closest('[data-home-form]');
+    if (!form) return;
+    e.preventDefault();
+    const kind = form.getAttribute('data-home-form');
+    const msg = form.querySelector('.u-form-msg'); const btn = form.querySelector('button[type=submit]');
+    const bad = Array.from(form.querySelectorAll('[required]')).find((i) => !String(i.value).trim() || (i.type === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(i.value.trim())));
+    if (bad) { msg.className = 'u-form-msg err'; msg.textContent = `Please fill in ${(bad.getAttribute('aria-label') || bad.placeholder || (bad.closest('label') && bad.closest('label').firstChild.textContent) || 'this field').replace(/[:#]/g, '').trim().toLowerCase()}.`; bad.focus(); return; }
+    const fields = {}; form.querySelectorAll('input[name], select[name], textarea[name]').forEach((i) => { if (i.name !== 'website') fields[i.name] = i.value; });
+    btn.disabled = true; msg.className = 'u-form-msg'; msg.textContent = 'Sending\u2026';
+    let r = null, data = {};
+    try { r = await fetch('/api/public/enquiry', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-requested-with': 'uma' }, body: JSON.stringify({ kind, fields, website: (form.querySelector('[name=website]') || {}).value || '' }) }); data = await r.json().catch(() => ({})); } catch (err) { r = null; }
+    btn.disabled = false;
+    if (r && r.ok) { form.reset(); msg.className = 'u-form-msg ok'; msg.textContent = HOME_OK[kind]; }
+    else { msg.className = 'u-form-msg err'; msg.textContent = (data && data.error) || 'Could not send. Please call us on 0401106029.'; }
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHomeModal(); });
   document.addEventListener('click', (e) => {
-    const t = e.target.closest && e.target.closest('[data-home-jump], [data-home-login], [data-home-top], [data-home-back], [data-home-menu]');
+    if (e.target && e.target.id === 'homeModal') { closeHomeModal(); return; }
+    const t = e.target.closest && e.target.closest('[data-home-jump], [data-home-login], [data-home-top], [data-home-back], [data-home-menu], [data-home-job], [data-home-hire], [data-home-close], [data-home-city]');
     if (!t) return;
     if (t.hasAttribute('data-home-menu')) {
       const nav = document.getElementById('homeNav'); const open = nav.classList.toggle('open');
       t.setAttribute('aria-expanded', open ? 'true' : 'false'); return;
     }
+    if (t.hasAttribute('data-home-close')) { closeHomeModal(); return; }
+    if (t.hasAttribute('data-home-job')) { e.preventDefault(); openHomeModal('job'); return; }
+    if (t.hasAttribute('data-home-hire')) { e.preventDefault(); openHomeModal('hire', t.getAttribute('data-home-hire')); return; }
+    if (t.hasAttribute('data-home-city')) {
+      const city = t.getAttribute('data-home-city');
+      document.querySelectorAll('[data-home-city]').forEach((b) => { const on = b === t; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+      const map = document.querySelector('#home .u-map');
+      if (map) { map.src = `https://www.google.com/maps?q=${encodeURIComponent(city + ', Australia')}&output=embed`; map.title = `Map of ${city}`; }
+      return;
+    }
     e.preventDefault();
+    closeHomeModal();
     const nav = document.getElementById('homeNav'); if (nav) nav.classList.remove('open');
     if (t.hasAttribute('data-home-login')) { if (location.hash !== '#login') location.hash = 'login'; else openLoginFromHome(); return; }
     if (t.hasAttribute('data-home-back') || t.hasAttribute('data-home-top')) {
