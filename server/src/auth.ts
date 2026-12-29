@@ -741,7 +741,7 @@ export async function userAdminRoutes(request: Request, env: AppEnv, path: strin
 }
 
 export const maskEmail = (e: string) => String(e).replace(/^(.)(.*)(@.*)$/, (_m, a, b, c) => a + '*'.repeat(Math.min(6, b.length)) + c);
-export const roleLabel = (r: string) => ({ admin: 'Main Admin', subadmin: 'Admin', subcontractor: 'Sub-contractor', manager: 'Manager', staff: 'Staff', payments: 'Payments', driver: 'Driver', labour: 'Labour' } as Record<string, string>)[r] || r;
+export const roleLabel = (r: string) => ({ admin: 'Main Admin', subadmin: 'Admin', subcontractor: 'Sub-contractor', manager: 'Manager', staff: 'Staff', payments: 'Payments', support: 'Customer service', driver: 'Driver', labour: 'Labour' } as Record<string, string>)[r] || r;
 
 /** Security summary for the Users list (no secrets). */
 export async function loginSecuritySummary(env: AppEnv) {

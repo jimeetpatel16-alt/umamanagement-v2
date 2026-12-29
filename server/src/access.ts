@@ -11,6 +11,7 @@
 //   manager       [Manager] Sees everything except the change history; manages day-to-day work.
 //   staff         [Staff] Only the pages an admin ticks for them (Settings → Access).
 //   payments      [Payments] Only the payment sheets shared with them (routes-payments.ts).
+//   support       [Customer service] Logs hiring calls with possible drivers and labour (routes-hiring.ts).
 //   driver        [Driver] Their own profile, documents, routes and submissions.
 //   labour        [Labour] Their own shifts and clock-in logs.
 import type { AppEnv } from './env.js';
@@ -35,8 +36,8 @@ export type Account = {
   kind: string;
 };
 
-export const ELEVATED_ROLES = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments'];
-export const ALL_ROLES = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'driver', 'labour'];
+export const ELEVATED_ROLES = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'support'];
+export const ALL_ROLES = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'support', 'driver', 'labour'];
 /** Roles that are limited to the companies assigned to them. */
 export const COMPANY_SCOPED_ROLES = ['subadmin', 'subcontractor'];
 export const isElevated = (a: { role: string }) => ELEVATED_ROLES.includes(a.role);

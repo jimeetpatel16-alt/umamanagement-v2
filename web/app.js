@@ -102,7 +102,7 @@
   };
 
   const SESSION_KEY = 'driverpay_session';
-  const VALID_ROLES = new Set(['admin', 'subadmin', 'manager', 'staff', 'payments', 'driver', 'labour']);
+  const VALID_ROLES = new Set(['admin', 'subadmin', 'manager', 'staff', 'payments', 'support', 'driver', 'labour']);
 
   // What the app remembers about the signed-in person (from the server's /api/auth/me).
   function sessionFromStaff(staffMember) {
@@ -521,6 +521,7 @@
     { id: 'labour', group: 'Labour', label: 'Labour', roles: ['admin', 'manager'] },
     { id: 'labour-shifts', group: 'Labour', label: 'Shifts', roles: ['admin', 'manager'] },
     { id: 'labour-logs', group: 'Labour', label: 'Labour logs', roles: ['admin', 'manager'] },
+    { id: 'hiring-calls', group: 'Hiring', label: 'Hiring calls', roles: ['admin', 'support'] },
     { id: 'rate-cards', group: 'Money', label: 'Rate cards', roles: ['admin', 'manager'] },
     { id: 'summary', group: 'Money', label: 'Driver summary', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.view' },
     { id: 'invoices', group: 'Money', label: 'Invoices', roles: ['admin', 'manager'] },
@@ -539,7 +540,7 @@
     { id: 'labour-my-shifts', label: 'My shifts', roles: ['labour'] },
     { id: 'labour-my-history', label: 'My logs', roles: ['labour'] },
     { id: 'my-payslips', label: 'My pay slips', roles: ['driver', 'labour'] },
-    { id: 'account', label: 'My account', roles: ['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour'], hidden: true },
+    { id: 'account', label: 'My account', roles: ['admin', 'manager', 'staff', 'subadmin', 'payments', 'support', 'driver', 'labour'], hidden: true },
   ];
 
   // Icons beside the menu section headings, so each section is easy to spot.
@@ -547,6 +548,7 @@
     'Day to day': '<svg class="nav-group-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
     'Drivers': '<svg class="nav-group-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>',
     'Labour': '<svg class="nav-group-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.2a5 5 0 0 1 5.5 5.8"/></svg>',
+    'Hiring': '<svg class="nav-group-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>',
     'Money': '<svg class="nav-group-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M16.5 7.5C16 6 14.3 5 12 5c-2.8 0-4.5 1.4-4.5 3.3 0 4.4 9 2.4 9 7 0 1.9-1.8 3.4-4.5 3.4-2.5 0-4.3-1.1-4.8-2.8"/></svg>',
     'Admin': '<svg class="nav-group-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   };
@@ -2149,7 +2151,7 @@
   const gateUi = { stage: 'login', identifier: '', secret: '', ticket: '', needs: [], choose: [], via: '', codeEmail: '', newEmail: false, hasRecovery: false, recovery: [], pendingUser: null, name: '', message: '', error: '', busy: false, useRecovery: false, emailEnabled: false };
   let switchingUser = false;
   let gateSubmitting = false;
-  const ROLE_LABELS = { admin: 'Main Admin', subadmin: 'Admin', subcontractor: 'Sub-contractor', manager: 'Manager', staff: 'Staff', payments: 'Payments', driver: 'Driver', labour: 'Labour' };
+  const ROLE_LABELS = { admin: 'Main Admin', subadmin: 'Admin', subcontractor: 'Sub-contractor', manager: 'Manager', staff: 'Staff', payments: 'Payments', support: 'Customer service', driver: 'Driver', labour: 'Labour' };
   const roleLabel = (r) => ROLE_LABELS[String(r || '').toLowerCase()] || String(r || '');
 
   function gateReset(stage, extra) {
@@ -3087,7 +3089,7 @@
     'settings.manage': 'Change business settings',
     'finance.view': 'See bank details, invoices and pay rates',
   };
-  const ELEVATED = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments'];
+  const ELEVATED = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'support'];
 
   async function loadUsers(force) {
     if (usersUi.loading || (usersUi.loaded && !force)) return;
@@ -3104,7 +3106,7 @@
     if (isNaN(d)) return '—';
     return d.toLocaleString('en-AU', { day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric', hour: 'numeric', minute: '2-digit' });
   }
-  const ROLE_ORDER = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'driver', 'labour'];
+  const ROLE_ORDER = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'support', 'driver', 'labour'];
   function roleRank(r) { const i = ROLE_ORDER.indexOf(r); return i < 0 ? 99 : i; }
   function roleBadge(role) { return `<span class="role-badge role-${esc(role)}">${esc(roleLabel(role))}</span>`; }
   function companyNames(ids) {
@@ -3116,7 +3118,7 @@
     if (!usersUi.loaded) { loadUsers(); return `<div class="view-header"><div><h1>Users and access</h1></div></div><div class="card"><p class="helptext">Loading users…</p></div>`; }
     const counts = {};
     usersUi.users.forEach((u) => { counts[u.role] = (counts[u.role] || 0) + 1; });
-    const tabs = [['all', 'All'], ['admin', 'Main Admins'], ['subadmin', 'Admins'], ['subcontractor', 'Sub-contractors'], ['manager', 'Managers'], ['staff', 'Staff'], ['payments', 'Payments'], ['driver', 'Drivers'], ['labour', 'Labour']];
+    const tabs = [['all', 'All'], ['admin', 'Main Admins'], ['subadmin', 'Admins'], ['subcontractor', 'Sub-contractors'], ['manager', 'Managers'], ['staff', 'Staff'], ['payments', 'Payments'], ['support', 'Customer service'], ['driver', 'Drivers'], ['labour', 'Labour']];
     const q = usersUi.q.trim().toLowerCase();
     const rows = usersUi.users
       .filter((u) => usersUi.tab === 'all' || u.role === usersUi.tab)
@@ -3133,6 +3135,7 @@
     const access = (u) => {
       if (u.role === 'subcontractor') return `${u.subcontractorName ? `<strong>${esc(u.subcontractorName)}</strong><br>` : ''}${companyNames(u.companyIds)}<br><span class="muted">View only</span>`;
       if (u.role === 'payments') return 'Payment sheets shared with them';
+      if (u.role === 'support') return 'Hiring calls';
       if (u.role === 'subadmin') return `${u.subcontractorName ? `<strong>${esc(u.subcontractorName)}</strong><br>` : ''}${companyNames(u.companyIds)}`;
       if (u.role === 'staff') return esc(staffPageList(u.pages).map((id) => (NAV.find((n) => n.id === id) || {}).label || id).join(', ') || 'No pages');
       if (u.role === 'admin') { const p = Array.isArray(u.adminPermissions) ? u.adminPermissions : Object.keys(ADMIN_PERMS); return p.length === Object.keys(ADMIN_PERMS).length ? 'Full access' : esc(p.map((k) => ADMIN_PERMS[k]).join('; ')); }
@@ -3180,7 +3183,7 @@
         </div>
         ${portal ? `<input type="hidden" name="role" value="${role}"><p class="helptext">${roleLabel(role)} logins are linked to their ${role === 'driver' ? 'driver' : 'labour'} record. Change their access on the ${role === 'driver' ? 'Drivers' : 'Labour'} page.</p>` : `
         <div class="field"><label class="field-label">Role</label>
-          ${choiceGroup('role', ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments'], role, ['Main Admin', 'Admin', 'Sub-contractor', 'Manager', 'Staff', 'Payments'])}
+          ${choiceGroup('role', ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'support'], role, ['Main Admin', 'Admin', 'Sub-contractor', 'Manager', 'Staff', 'Payments', 'Customer service'])}
         </div>
         <div class="role-panel" data-role-panel="subadmin subcontractor" ${role === 'subadmin' || role === 'subcontractor' ? '' : 'hidden'}>
           <div class="field"><label class="field-label">Business name</label><input name="subcontractorName" value="${esc(u.subcontractorName || '')}" placeholder="e.g. BrownBox Logistics"></div>
@@ -3201,7 +3204,8 @@
             <div class="check-grid">${STAFF_PAGES.map((id) => { const n = NAV.find((x) => x.id === id); return `<label class="check-row"><input type="checkbox" name="pages" value="${id}" ${pages.includes(id) ? 'checked' : ''}> ${esc(n ? n.label : id)}</label>`; }).join('')}</div></div>
         </div>
         <div class="role-panel" data-role-panel="manager" ${role === 'manager' ? '' : 'hidden'}><p class="helptext">Managers can see and manage all companies, drivers and records, but not logins, settings or the change history.</p></div>
-        <div class="role-panel" data-role-panel="payments" ${role === 'payments' ? '' : 'hidden'}><p class="helptext">The payments team only sees the payment sheets a Main Admin or Admin shares with them. They can download each one as Excel and mark lines paid. Nothing else in the app is visible to them.</p></div>`}
+        <div class="role-panel" data-role-panel="payments" ${role === 'payments' ? '' : 'hidden'}><p class="helptext">The payments team only sees the payment sheets a Main Admin or Admin shares with them. They can download each one as Excel and mark lines paid. Nothing else in the app is visible to them.</p></div>
+        <div class="role-panel" data-role-panel="support" ${role === 'support' ? '' : 'hidden'}><p class="helptext">Customer service logs every call with people looking for driver or labour work: their number, what they were told, the state and city, and notes. They only see Hiring calls. Main Admins see every call.</p></div>`}
         ${isNew ? '<p class="helptext">After saving you\u2019ll get a secure setup link. The person opens it to choose a password; after that a sign-in code is emailed to them each time.</p>' : ''}
         <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">${isNew ? 'Create user' : 'Save changes'}</button></div>
       </form>`;
@@ -3859,7 +3863,7 @@
 
   // View router
   const VIEWS = {
-    users: viewUsers, activity: viewActivity, account: viewAccount, enquiries: viewEnquiries, 'payment-sheets': viewPaymentSheets, 'pay-run': viewPayRun,
+    users: viewUsers, activity: viewActivity, account: viewAccount, enquiries: viewEnquiries, 'payment-sheets': viewPaymentSheets, 'pay-run': viewPayRun, 'hiring-calls': viewHiringCalls,
     onboarding: viewOnboarding, applications: viewApplications, documents: viewDocuments, 'driver-review': viewDriverReview,
     dashboard: viewDashboard, entry: viewEntry, records: viewRecords, drivers: viewDrivers, companies: viewCompanies,
     summary: viewSummary, export: viewExport, settings: viewSettings,
@@ -10882,6 +10886,226 @@
   Object.assign(CHANGE_HANDLERS, {
     'payrun-company': (el) => { payRunUi.companyId = el.value; renderView(); },
     'payrun-date': (el) => { payRunUi[el.dataset.field] = el.value; renderView(); },
+  });
+
+  // ---------------------------------------------------------------------------
+  // Hiring calls (customer service). Every chat with someone who might drive or
+  // work for us: their number, what they were told, where they want to work and
+  // notes. Customer service logs them; Main Admins see all of them.
+  const HC_STATES = ['NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT'];
+  const HC_STATE_NAMES = { NSW: 'New South Wales', VIC: 'Victoria', QLD: 'Queensland', WA: 'Western Australia', SA: 'South Australia', TAS: 'Tasmania', ACT: 'Australian Capital Territory', NT: 'Northern Territory' };
+  const HC_CITIES = {
+    NSW: ['Sydney', 'Parramatta', 'Blacktown', 'Liverpool', 'Penrith', 'Campbelltown', 'Yennora', 'Wetherill Park', 'Moorebank', 'Newcastle', 'Central Coast', 'Gosford', 'Wollongong'],
+    VIC: ['Melbourne', 'Dandenong', 'Laverton', 'Truganina', 'Geelong', 'Ballarat', 'Bendigo'],
+    QLD: ['Brisbane', 'Gold Coast', 'Logan', 'Ipswich', 'Sunshine Coast', 'Toowoomba', 'Townsville', 'Cairns'],
+    WA: ['Perth', 'Canning Vale', 'Fremantle', 'Joondalup', 'Mandurah'], SA: ['Adelaide', 'Mawson Lakes', 'Elizabeth'],
+    TAS: ['Hobart', 'Launceston'], ACT: ['Canberra'], NT: ['Darwin', 'Alice Springs'],
+  };
+  const HC_TOLD = [['pay', 'Pay rate'], ['hours', 'Hours and shifts'], ['vehicle', 'Vehicle needed'], ['documents', 'Documents needed'], ['location', 'Where the work is'], ['start', 'Start date'], ['training', 'Training and induction']];
+  const HC_OUTCOMES = [['interested', 'Interested'], ['callback', 'Call back'], ['sent_application', 'Sent the application link'], ['hired', 'Hired'], ['not_interested', 'Not interested'], ['no_answer', 'No answer']];
+  const HC_OUTCOME_PILL = { interested: 'pill-approved', callback: 'pill-van', sent_application: 'pill-approved', hired: 'pill-paid', not_interested: 'pill-muted', no_answer: 'pill-muted' };
+  const HC_ROLE = { driver: 'Driver', labour: 'Labour', both: 'Driver or labour' };
+  const hcOutcome = (k) => (HC_OUTCOMES.find(([v]) => v === k) || [k, k])[1];
+  const hcPhone = (p) => (/^0\d{9}$/.test(p || '') ? `${p.slice(0, 4)} ${p.slice(4, 7)} ${p.slice(7)}` : p || '');
+  const hiringUi = { data: null, loading: false, range: 'this-week', from: '', to: '', q: '', state: '', outcome: '', by: '', editing: null, dupes: null };
+
+  async function hcFetch(path, method, body) {
+    const r = await fetch(path, { method: method || 'GET', credentials: 'same-origin', cache: 'no-store', headers: body === undefined ? {} : { 'content-type': 'application/json', 'x-requested-with': 'uma' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'That did not work. Please try again.');
+    return data;
+  }
+  async function loadHiring() {
+    if (hiringUi.loading) return;
+    hiringUi.loading = true;
+    try { hiringUi.data = await hcFetch('/api/hiring-calls'); }
+    catch (e) { toast(e.message, 'err'); hiringUi.data = hiringUi.data || { calls: [], team: [] }; }
+    finally { hiringUi.loading = false; }
+    if (state.route === 'hiring-calls') renderView();
+  }
+  function hcDates() {
+    const today = new Date(); const mon = startOfWeek(today);
+    const add = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+    if (hiringUi.range === 'today') return { from: todayStr(), to: todayStr() };
+    if (hiringUi.range === 'this-week') return { from: toDateStr(mon), to: toDateStr(add(mon, 6)) };
+    if (hiringUi.range === 'this-month') return { from: toDateStr(new Date(today.getFullYear(), today.getMonth(), 1)), to: toDateStr(new Date(today.getFullYear(), today.getMonth() + 1, 0)) };
+    if (hiringUi.range === 'custom') return { from: hiringUi.from || toDateStr(add(today, -30)), to: hiringUi.to || todayStr() };
+    return { from: '', to: '' };
+  }
+  const hcLocalDay = (iso) => toDateStr(new Date(iso));
+  const hcWhen = (iso) => { const d = new Date(iso); return `${pdfDate(toDateStr(d))}, ${d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}`; };
+  function hcFiltered() {
+    const { from, to } = hcDates();
+    const q = hiringUi.q.trim().toLowerCase(); const qDigits = q.replace(/\D/g, '');
+    return (hiringUi.data.calls || []).filter((c) => {
+      const day = hcLocalDay(c.calledAt);
+      if (from && day < from) return false;
+      if (to && day > to) return false;
+      if (hiringUi.state && c.state !== hiringUi.state) return false;
+      if (hiringUi.outcome && c.outcome !== hiringUi.outcome) return false;
+      if (hiringUi.by && c.byId !== hiringUi.by) return false;
+      if (q) {
+        const hay = [c.name, c.city, c.state, c.notes, c.toldDetails, c.byName, c.vehicle, c.source].join(' ').toLowerCase();
+        if (!hay.includes(q) && !(qDigits.length >= 3 && String(c.phone).includes(qDigits))) return false;
+      }
+      return true;
+    });
+  }
+  function hcDueCallbacks() {
+    const t = todayStr();
+    return (hiringUi.data.calls || []).filter((c) => c.outcome === 'callback' && c.callbackOn && c.callbackOn <= t && (isAdmin() || c.byId === hiringUi.data.me));
+  }
+  function hcListHtml() {
+    const list = hcFiltered();
+    if (!list.length) return `<div class="card"><p class="helptext">${(hiringUi.data.calls || []).length ? 'No calls match. Try other dates or clear the filters.' : 'No calls logged yet. Press \u201cLog a call\u201d after each chat with someone about a job.'}</p></div>`;
+    return `<div class="hc-list">${list.map((c) => `
+      <button type="button" class="card hc-row" data-action="hc-open" data-id="${esc(c.id)}">
+        <span class="hc-who"><strong>${esc(c.name || 'No name given')}</strong><span class="hc-phone">${esc(hcPhone(c.phone))}</span></span>
+        <span class="hc-where"><span class="role-badge">${esc(HC_ROLE[c.role] || 'Driver')}</span> ${esc(c.city)}, ${esc(c.state)}</span>
+        <span class="hc-told">${c.told && c.told.length ? esc(c.told.map((k) => (HC_TOLD.find(([v]) => v === k) || [k, k])[1]).join(', ')) : '<span class="muted">Nothing ticked</span>'}${c.notes ? `<span class="cell-sub hc-note">${esc(c.notes.slice(0, 140))}${c.notes.length > 140 ? '\u2026' : ''}</span>` : ''}</span>
+        <span class="hc-out"><span class="pill ${HC_OUTCOME_PILL[c.outcome] || ''}">${esc(hcOutcome(c.outcome))}</span>${c.outcome === 'callback' && c.callbackOn ? `<span class="cell-sub ${c.callbackOn <= todayStr() ? 'txt-warn' : ''}">Call on ${pdfDate(c.callbackOn)}</span>` : ''}</span>
+        <span class="hc-by cell-sub">${esc(hcWhen(c.calledAt))}<span class="hc-byname">${esc(c.byName || '')}</span></span>
+      </button>`).join('')}</div>`;
+  }
+  function viewHiringCalls() {
+    if (!hiringUi.data) { loadHiring(); return '<div class="view-header"><div><h1>Hiring calls</h1></div></div><div class="card"><p class="helptext">Loading\u2026</p></div>'; }
+    const d = hiringUi.data; const list = hcFiltered(); const due = hcDueCallbacks();
+    const count = (k) => list.filter((c) => c.outcome === k).length;
+    const ranges = [['today', 'Today'], ['this-week', 'This week'], ['this-month', 'This month'], ['all', 'All'], ['custom', 'Choose dates']];
+    const { from, to } = hcDates();
+    const admin = isAdmin();
+    return `
+      <div class="view-header">
+        <div><h1>Hiring calls</h1><div class="sub">${admin ? 'Every call customer service has had with people looking for driver or labour work.' : 'Log every chat with someone looking for driver or labour work: their number, what you told them and where they want to work.'}</div></div>
+        <div class="view-actions">${list.length ? '<button class="btn" data-action="hc-excel">Download Excel</button>' : ''}<button class="btn btn-primary" data-action="hc-new">Log a call</button></div>
+      </div>
+      ${due.length ? `<div class="banner banner-warn"><strong>${due.length} call back${due.length === 1 ? '' : 's'} due</strong><span>${due.slice(0, 4).map((c) => `<button type="button" class="link-btn" data-action="hc-open" data-id="${esc(c.id)}">${esc(c.name || hcPhone(c.phone))}</button>`).join(', ')}${due.length > 4 ? ` and ${due.length - 4} more` : ''}</span></div>` : ''}
+      <div class="payrun-filters">
+        <div class="seg">${ranges.map(([k, l]) => `<button type="button" aria-pressed="${hiringUi.range === k}" data-action="hc-range" data-range="${k}">${l}</button>`).join('')}</div>
+      </div>
+      ${hiringUi.range === 'custom' ? `<div class="field-row" style="margin:0 0 14px;max-width:460px;"><div class="field"><label class="field-label" for="hc-from">From</label><input id="hc-from" type="date" value="${from}" data-onchange="hc-date" data-field="from"></div><div class="field"><label class="field-label" for="hc-to">To</label><input id="hc-to" type="date" value="${to}" data-onchange="hc-date" data-field="to"></div></div>` : ''}
+      <div class="grid-stats" style="margin-bottom:16px;">
+        <div class="stat-tile accent"><div class="stat-label">Calls</div><div class="stat-value">${list.length}</div><div class="stat-sub">${hiringUi.range === 'all' ? 'All time' : hiringUi.range === 'today' ? 'Today' : `${pdfDate(from)} to ${pdfDate(to)}`}</div></div>
+        <div class="stat-tile"><div class="stat-label">Interested</div><div class="stat-value">${count('interested') + count('sent_application')}</div></div>
+        <div class="stat-tile"><div class="stat-label">Call backs</div><div class="stat-value">${count('callback')}</div></div>
+        <div class="stat-tile"><div class="stat-label">Hired</div><div class="stat-value">${count('hired')}</div></div>
+      </div>
+      <div class="hc-filters">
+        <input type="search" placeholder="Search name, number, city or notes" value="${esc(hiringUi.q)}" data-hc-search aria-label="Search calls">
+        <select data-onchange="hc-filter" data-field="state" aria-label="State"><option value="">All states</option>${HC_STATES.map((s) => `<option value="${s}" ${hiringUi.state === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+        <select data-onchange="hc-filter" data-field="outcome" aria-label="Outcome"><option value="">Every outcome</option>${HC_OUTCOMES.map(([k, l]) => `<option value="${k}" ${hiringUi.outcome === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        ${admin && d.team && d.team.length ? `<select data-onchange="hc-filter" data-field="by" aria-label="Logged by"><option value="">Everyone</option>${d.team.map((t) => `<option value="${esc(t.id)}" ${hiringUi.by === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>` : ''}
+      </div>
+      <div id="hc-list">${hcListHtml()}</div>`;
+  }
+  function hcFormModal(call) {
+    const c = call || { role: 'driver', state: 'NSW', told: [], outcome: 'interested' };
+    const canEdit = !call || isAdmin() || call.byId === (hiringUi.data && hiringUi.data.me);
+    const dis = canEdit ? '' : 'disabled';
+    hiringUi.editing = call ? call.id : null; hiringUi.dupes = null;
+    openModal(`
+      <div class="modal-head"><h3>${call ? esc(call.name || hcPhone(call.phone)) : 'Log a call'}</h3><button data-action="modal-close" aria-label="Close">\u2715</button></div>
+      ${call ? `<p class="helptext" style="margin-bottom:12px;">Logged by ${esc(call.byName || '')} on ${esc(hcWhen(call.calledAt))}${call.updatedAt && call.updatedAt !== call.calledAt ? `. Last changed by ${esc(call.updatedBy || '')} on ${esc(hcWhen(call.updatedAt))}` : ''}.${canEdit ? '' : ' Only the person who logged it or a Main Admin can change it.'}</p>` : ''}
+      <form data-onsubmit="hc-save" class="hc-form" novalidate>
+        <div class="field-row">
+          <div class="field"><label class="field-label" for="hc-phone">Phone number</label><input id="hc-phone" name="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="0412 345 678" value="${esc(hcPhone(c.phone))}" data-hc-phone ${dis} required></div>
+          <div class="field"><label class="field-label" for="hc-name">Name <span class="muted">(if they gave it)</span></label><input id="hc-name" name="name" autocomplete="off" value="${esc(c.name || '')}" ${dis}></div>
+        </div>
+        <div id="hc-dupes"></div>
+        <div class="field"><span class="field-label">Looking for</span>${choiceGroup('role', ['driver', 'labour', 'both'], c.role || 'driver', ['Driver work', 'Labour work', 'Either'])}</div>
+        <div class="field-row">
+          <div class="field"><label class="field-label" for="hc-state">State</label><select id="hc-state" name="state" data-onchange="hc-state" ${dis}>${HC_STATES.map((s) => `<option value="${s}" ${c.state === s ? 'selected' : ''}>${s} \u2013 ${HC_STATE_NAMES[s]}</option>`).join('')}</select></div>
+          <div class="field"><label class="field-label" for="hc-city">City or suburb</label><input id="hc-city" name="city" list="hc-cities" autocomplete="off" value="${esc(c.city || '')}" ${dis} required><datalist id="hc-cities">${(HC_CITIES[c.state || 'NSW'] || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label class="field-label" for="hc-vehicle">Vehicle <span class="muted">(optional)</span></label><input id="hc-vehicle" name="vehicle" placeholder="Car, van, ute, none" value="${esc(c.vehicle || '')}" ${dis}></div>
+          <div class="field"><label class="field-label" for="hc-source">Where they found us <span class="muted">(optional)</span></label><input id="hc-source" name="source" placeholder="Facebook, Seek, a friend" value="${esc(c.source || '')}" ${dis}></div>
+        </div>
+        <fieldset class="field hc-told-set" ${dis}><legend class="field-label">What we told them</legend>
+          <div class="hc-checks">${HC_TOLD.map(([k, l]) => `<label class="check"><input type="checkbox" name="told" value="${k}" ${(c.told || []).includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+          <textarea name="toldDetails" rows="3" placeholder="The details you gave, like the pay rate, shift times and where to start" aria-label="Details we told them">${esc(c.toldDetails || '')}</textarea>
+        </fieldset>
+        <div class="field-row">
+          <div class="field"><label class="field-label" for="hc-outcome">How it went</label><select id="hc-outcome" name="outcome" ${dis}>${HC_OUTCOMES.map(([k, l]) => `<option value="${k}" ${c.outcome === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="field"><label class="field-label" for="hc-cb">Call back on <span class="muted">(optional)</span></label><input id="hc-cb" name="callbackOn" type="date" value="${esc(c.callbackOn || '')}" ${dis}></div>
+        </div>
+        <div class="field"><label class="field-label" for="hc-notes">Notes</label><textarea id="hc-notes" name="notes" rows="4" placeholder="Anything else they said: experience, availability, questions they asked" ${dis}>${esc(c.notes || '')}</textarea></div>
+        <div class="modal-actions">
+          ${call && hiringUi.data && hiringUi.data.canDelete ? `<button type="button" class="btn btn-danger btn-ghost" data-action="hc-delete" data-id="${esc(call.id)}" style="margin-right:auto;">Delete</button>` : ''}
+          <button type="button" class="btn" data-action="modal-close">${canEdit ? 'Cancel' : 'Close'}</button>
+          ${canEdit ? `<button type="submit" class="btn btn-primary">${call ? 'Save changes' : 'Save call'}</button>` : ''}
+        </div>
+      </form>`, { wide: true });
+    if (!canEdit) document.querySelectorAll('#modal-root .hc-form .seg-choice input').forEach((i) => { i.disabled = true; });
+    if (!call) setTimeout(() => { const p = document.getElementById('hc-phone'); if (p) p.focus(); }, 30);
+  }
+  let hcDupeTimer = null;
+  async function hcCheckPhone(value) {
+    const box = document.getElementById('hc-dupes'); if (!box) return;
+    const digits = String(value || '').replace(/\D/g, '').replace(/^61/, '0');
+    if (digits.length < 10) { box.innerHTML = ''; return; }
+    try {
+      const d = await hcFetch(`/api/hiring-calls/check?phone=${encodeURIComponent(digits)}`);
+      const others = d.calls.filter((c) => c.id !== hiringUi.editing);
+      box.innerHTML = others.length ? `<div class="banner banner-info hc-dupe"><strong>Already talked to this number ${others.length === 1 ? 'once' : others.length + ' times'}</strong><span>${others.slice(0, 3).map((c) => `${esc(hcWhen(c.calledAt))} by ${esc(c.byName || 'someone')}: ${esc(hcOutcome(c.outcome))}${c.name ? ` (${esc(c.name)})` : ''}`).join('<br>')}</span></div>` : '';
+    } catch { box.innerHTML = ''; }
+  }
+  document.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t && t.matches && t.matches('[data-hc-search]')) {
+      hiringUi.q = t.value;
+      const list = document.getElementById('hc-list'); if (list) list.innerHTML = hcListHtml();
+    } else if (t && t.matches && t.matches('[data-hc-phone]')) {
+      clearTimeout(hcDupeTimer); hcDupeTimer = setTimeout(() => hcCheckPhone(t.value), 350);
+    }
+  });
+  async function hcExcel() {
+    const list = hcFiltered(); const { from, to } = hcDates();
+    const ExcelJS = await excelLib();
+    const wb = new ExcelJS.Workbook(); wb.creator = state.settings.businessName || 'The Big Box Group';
+    const ws = wb.addWorksheet('Hiring calls');
+    ws.columns = [{ width: 18 }, { width: 22 }, { width: 15 }, { width: 14 }, { width: 8 }, { width: 18 }, { width: 12 }, { width: 34 }, { width: 40 }, { width: 22 }, { width: 13 }, { width: 44 }, { width: 18 }, { width: 18 }];
+    const h = ws.addRow(['When', 'Name', 'Phone', 'Looking for', 'State', 'City or suburb', 'Vehicle', 'What we told them', 'Details we gave', 'How it went', 'Call back on', 'Notes', 'Where they found us', 'Logged by']);
+    h.font = { bold: true, color: { argb: 'FFFFFFFF' } }; h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14213D' } };
+    for (const c of list) {
+      const r = ws.addRow([new Date(c.calledAt), c.name || '', hcPhone(c.phone), HC_ROLE[c.role] || '', c.state, c.city, c.vehicle || '', (c.told || []).map((k) => (HC_TOLD.find(([v]) => v === k) || [k, k])[1]).join(', '), c.toldDetails || '', hcOutcome(c.outcome), c.callbackOn || '', c.notes || '', c.source || '', c.byName || '']);
+      r.getCell(1).numFmt = 'dd/mm/yyyy h:mm AM/PM'; r.alignment = { vertical: 'top', wrapText: true };
+    }
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    const buf = await wb.xlsx.writeBuffer();
+    await downloadBlobInBrowser(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Hiring-calls${from ? `-${from}-to-${to}` : ''}.xlsx`);
+  }
+  Object.assign(ACTIONS, {
+    'hc-new': () => hcFormModal(null),
+    'hc-open': (el) => { const c = (hiringUi.data.calls || []).find((x) => x.id === el.dataset.id); if (c) hcFormModal(c); },
+    'hc-range': (el) => { hiringUi.range = el.dataset.range; renderView(); },
+    'hc-excel': async () => { try { await hcExcel(); } catch (e) { toast(e.message || 'Could not make the Excel file.', 'err'); } },
+    'hc-delete': async (el) => {
+      const id = el.dataset.id;
+      if (!await confirmDialog('Delete this call from the list? This can\u2019t be undone.', { okLabel: 'Delete', danger: true })) return;
+      try { await hcFetch(`/api/hiring-calls/${encodeURIComponent(id)}`, 'DELETE'); hiringUi.data.calls = hiringUi.data.calls.filter((c) => c.id !== id); toast('Call deleted.', 'ok'); renderView(); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+  });
+  Object.assign(CHANGE_HANDLERS, {
+    'hc-filter': (el) => { hiringUi[el.dataset.field] = el.value; const list = document.getElementById('hc-list'); if (list) list.innerHTML = hcListHtml(); else renderView(); },
+    'hc-date': (el) => { hiringUi[el.dataset.field] = el.value; renderView(); },
+    'hc-state': (el) => { const dl = document.getElementById('hc-cities'); if (dl) dl.innerHTML = (HC_CITIES[el.value] || []).map((x) => `<option value="${esc(x)}">`).join(''); },
+  });
+  Object.assign(SUBMIT_HANDLERS, {
+    'hc-save': async (form) => {
+      const fd = new FormData(form);
+      const body = { phone: fd.get('phone'), name: fd.get('name'), role: fd.get('role'), state: fd.get('state'), city: fd.get('city'), vehicle: fd.get('vehicle'), source: fd.get('source'),
+        told: fd.getAll('told').map(String), toldDetails: fd.get('toldDetails'), outcome: fd.get('outcome'), callbackOn: fd.get('callbackOn'), notes: fd.get('notes') };
+      const id = hiringUi.editing;
+      const saved = await hcFetch(id ? `/api/hiring-calls/${encodeURIComponent(id)}` : '/api/hiring-calls', id ? 'PUT' : 'POST', body);
+      const calls = hiringUi.data.calls || [];
+      const i = calls.findIndex((c) => c.id === saved.id);
+      if (i >= 0) calls[i] = saved; else calls.unshift(saved);
+      hiringUi.editing = null; closeModal();
+      toast(id ? 'Changes saved.' : 'Call saved.', 'ok');
+      renderView();
+    },
   });
 
   boot();
