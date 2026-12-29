@@ -1983,6 +1983,7 @@
     document.getElementById('drawer-backdrop').classList.add('hidden');
     document.getElementById('shell').classList.add('hidden');
     document.getElementById('content').innerHTML = '';
+    hideHome();
     const gate = document.getElementById('gate');
     gate.classList.remove('hidden');
     gateReset('login', { message: options.message || '' });
@@ -2140,7 +2141,8 @@
         <div class="auth-row auth-row-split">
           <button type="button" class="btn btn-ghost auth-link" data-action="auth-forgot">Forgot password?</button>
           ${state.registrationAvailable ? '<button type="button" class="btn btn-ghost auth-link" data-action="auth-register">New driver? Register</button>' : ''}
-        </div>`);
+        </div>
+        ${document.getElementById('home') ? '<a class="btn btn-ghost auth-link" href="#" data-home-back>Back to the website</a>' : ''}`);
     }
     gate.innerHTML = html;
     Object.keys(kept).forEach((name) => { const i = gate.querySelector(`input[name="${name}"]`); if (i && kept[name]) i.value = kept[name]; });
@@ -7532,6 +7534,7 @@
   });
   window.addEventListener('hashchange', () => {
     const r = location.hash.replace('#', '');
+    if (!state.session) { if (state.remoteDb && !/^(setup|register)/.test(r)) routeSignedOut(); return; }
     if (r) { state.route = r; renderSidebar(); renderView(); }
   });
 
@@ -7541,8 +7544,58 @@
     if (event.key === SESSION_KEY && !event.newValue && state.session) showLoginGate();
   });
 
+  // Public home page for signed-out visitors (markup in index.html).
+  const homeEl = () => document.getElementById('home');
+  const HOME_ANCHORS = ['about', 'services', 'hire', 'contact'];
+  function showHome(anchor) {
+    const home = homeEl(); if (!home) return false;
+    document.getElementById('shell').classList.add('hidden');
+    document.getElementById('gate').classList.add('hidden');
+    home.hidden = false;
+    document.title = 'UMA Management Services | Labour hire and recruitment';
+    const y = home.querySelector('[data-home-year]'); if (y) y.textContent = String(new Date().getFullYear());
+    const target = anchor && document.getElementById(anchor);
+    if (target) target.scrollIntoView(); else window.scrollTo(0, 0);
+    return true;
+  }
+  function hideHome() { const home = homeEl(); if (home) home.hidden = true; }
+  function openLoginFromHome() {
+    hideHome();
+    document.title = 'UMA Management';
+    document.getElementById('gate').classList.remove('hidden');
+    gateReset(state.accountSetupRequired ? 'signup' : 'login');
+    renderGate();
+    window.scrollTo(0, 0);
+  }
+  // What a signed-out visitor sees for a given address.
+  function routeSignedOut() {
+    const h = location.hash.replace('#', '');
+    if (h === 'login' || state.accountSetupRequired || !homeEl()) return openLoginFromHome();
+    showHome(HOME_ANCHORS.includes(h) ? h : '');
+  }
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest && e.target.closest('[data-home-jump], [data-home-login], [data-home-top], [data-home-back], [data-home-menu]');
+    if (!t) return;
+    if (t.hasAttribute('data-home-menu')) {
+      const nav = document.getElementById('homeNav'); const open = nav.classList.toggle('open');
+      t.setAttribute('aria-expanded', open ? 'true' : 'false'); return;
+    }
+    e.preventDefault();
+    const nav = document.getElementById('homeNav'); if (nav) nav.classList.remove('open');
+    if (t.hasAttribute('data-home-login')) { if (location.hash !== '#login') location.hash = 'login'; else openLoginFromHome(); return; }
+    if (t.hasAttribute('data-home-back') || t.hasAttribute('data-home-top')) {
+      try { history.pushState(null, '', location.pathname + location.search); } catch (err) { location.hash = ''; }
+      showHome(''); return;
+    }
+    const id = (t.getAttribute('href') || '').replace('#', '');
+    const target = document.getElementById(id);
+    if (target) target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  });
+  window.addEventListener('popstate', () => { if (!state.session && state.remoteDb && !/^#(setup|register)/.test(location.hash)) routeSignedOut(); });
+
   // Boot
   async function boot2() {
+    hideHome();
     document.getElementById('shell').classList.remove('hidden');
     startNotifications();
     const initialRoute = location.hash.replace('#', '') || 'dashboard';
@@ -7595,9 +7648,8 @@
         state.staff = [];
         document.getElementById('shell').classList.add('hidden');
         document.getElementById('gate').classList.remove('hidden');
-        if (/^#register/.test(location.hash) && typeof startRegistration === 'function') { startRegistration(); return; }
-        gateReset(state.accountSetupRequired ? 'signup' : 'login');
-        renderGate();
+        if (/^#register/.test(location.hash) && typeof startRegistration === 'function') { hideHome(); startRegistration(); return; }
+        routeSignedOut();
       } else {
         console.error('UMA startup failed:', error);
         document.getElementById('shell').classList.add('hidden');

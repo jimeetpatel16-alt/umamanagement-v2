@@ -4,10 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#22262b">
-  <meta name="description" content="UMA Management operations dashboard">
-  <title>UMA Management</title>
+  <meta name="description" content="UMA Management Services: labour hire and recruitment for warehousing, logistics, supply chain and construction across Australia.">
+  <title>UMA Management Services | Labour hire and recruitment</title>
   <link rel="preload" href="fonts/overpass-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="home.css">
   <style>
     :root { box-sizing: border-box; }
     *, *::before, *::after { box-sizing: inherit; }
@@ -18,6 +19,156 @@
   </style>
 </head>
 <body>
+  <div id="home" hidden>
+    <header class="h-top">
+      <div class="h-wrap">
+        <a class="h-logo" href="#" data-home-top><span class="brand-mark">UM</span><span>UMA Management<small>Labour hire &amp; recruitment</small></span></a>
+        <nav class="h-nav" id="homeNav" aria-label="Website">
+          <a href="#about" data-home-jump>About</a>
+          <a href="#services" data-home-jump>Services</a>
+          <a href="#hire" data-home-jump>Ways to hire</a>
+          <a href="#contact" data-home-jump>Contact</a>
+        </nav>
+        <button class="h-btn h-menu-btn" type="button" aria-controls="homeNav" aria-expanded="false" data-home-menu>Menu</button>
+        <a class="h-btn h-btn-solid h-login" href="#login" data-home-login>Log in</a>
+      </div>
+    </header>
+
+    <main>
+      <section class="h-hero" aria-labelledby="h-title">
+        <div class="h-wrap">
+          <div>
+            <h1 id="h-title">The crew your warehouse needs, on site when you need them.</h1>
+            <p class="h-lead">UMA Management Services supplies reliable workers for warehousing, logistics, supply chain and construction, from a single shift to a permanent hire.</p>
+            <div class="h-actions">
+              <a class="h-btn h-btn-solid" href="mailto:info@umamanagement.com.au?subject=Staff%20request">Request staff</a>
+              <a class="h-btn" href="mailto:info@umamanagement.com.au?subject=Job%20application">Apply for work</a>
+            </div>
+          </div>
+          <div class="h-label" role="img" aria-label="A shipping label: from UMA Management, North Rocks NSW, to your site, anywhere in Australia, labour hire, ready to dispatch.">
+            <div class="h-label-row">
+              <div><span class="h-label-k">From</span><span class="h-label-v">UMA Management<br>North Rocks NSW 2151</span></div>
+              <div><span class="h-label-k">To</span><span class="h-label-v">Your site<br>Anywhere in Australia</span></div>
+            </div>
+            <div class="h-label-big"><span class="h-label-k">Contents</span><span class="h-label-v">Pickers, packers, drivers &amp; labourers</span></div>
+            <div class="h-label-row">
+              <div><span class="h-label-k">Service</span><span class="h-label-v">Labour hire</span></div>
+              <div><span class="h-label-k">Status</span><span class="h-stamp">Ready to dispatch</span></div>
+            </div>
+            <div class="h-label-bar"><div class="h-barcode" aria-hidden="true"></div><span class="h-label-id" aria-hidden="true">UMA 0401 106 029</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="h-numbers" aria-label="Our numbers">
+        <div class="h-wrap">
+          <div class="h-num"><strong>1,250,000+</strong><span>parcels delivered by our drivers</span></div>
+          <div class="h-num"><strong>4,000,000+</strong><span>parcels sorted by our warehouse crews</span></div>
+          <div class="h-num"><strong>7 cities</strong><span>Sydney, Melbourne, Brisbane, Perth, Adelaide, Canberra and the Gold Coast</span></div>
+        </div>
+      </section>
+
+      <section class="h-section" id="about" aria-labelledby="h-about">
+        <div class="h-wrap h-split">
+          <div>
+            <h2 id="h-about">One contact, people who turn up, work done safely.</h2>
+            <p class="h-intro">We're a labour hire and recruitment agency. Our job is to understand how your site runs, then send people who fit it, quickly and safely.</p>
+          </div>
+          <ul class="h-points">
+            <li><strong>One point of contact.</strong> Every client has one person at UMA who knows their site and their shifts.</li>
+            <li><strong>Matched to your work.</strong> We learn what each role needs before we send anyone.</li>
+            <li><strong>Fast when plans change.</strong> Extra hands for peak season, a sick day or a new contract.</li>
+            <li><strong>Quality checked.</strong> Careful recruiting, and we ask for feedback on every placement.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="h-section" id="services" aria-labelledby="h-services">
+        <div class="h-wrap">
+          <h2 id="h-services">Who we supply</h2>
+          <p class="h-intro">Casual, contract and permanent staff for warehouses, distribution centres, delivery fleets and building sites.</p>
+          <div class="h-roles">
+            <div class="h-role"><h3>Process workers</h3><p>Production lines, sorting, labelling and quality checks.</p></div>
+            <div class="h-role"><h3>Pickers &amp; packers</h3><p>Fast, accurate order picking with RF scanners and pick lists.</p></div>
+            <div class="h-role"><h3>General labourers</h3><p>Loading, unloading and site work in warehouses and construction.</p></div>
+            <div class="h-role"><h3>Assemblers</h3><p>Product and furniture assembly, kitting and repacking.</p></div>
+            <div class="h-role"><h3>Forklift drivers</h3><p>Licensed operators for counterbalance, reach and high-reach trucks.</p></div>
+            <div class="h-role"><h3>Store persons</h3><p>Receiving, put-away, stocktakes and dispatch.</p></div>
+            <div class="h-role"><h3>Warehouse cleaners</h3><p>Keeping floors, docks and amenities clean and safe.</p></div>
+            <div class="h-role"><h3>Courier delivery</h3><p>Last-mile parcel delivery runs, by car or van.</p></div>
+            <div class="h-role"><h3>Delivery drivers</h3><p>Reliable drivers for fixed routes and daily blocks.</p></div>
+          </div>
+          <div class="h-roles-foot">
+            <p>Need someone who isn't on this list? Ask us.</p>
+            <a class="h-btn h-btn-solid" href="mailto:info@umamanagement.com.au?subject=Staff%20request">Request staff</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="h-section" id="hire" aria-labelledby="h-hire">
+        <div class="h-wrap h-split">
+          <div>
+            <h2 id="h-hire">Three ways to hire</h2>
+            <p class="h-intro">Pick what suits the job. You can start with labour hire and move a worker to permanent later.</p>
+          </div>
+          <div class="h-ways">
+            <div class="h-way"><h3>Labour hire</h3><p>Our workers on your site by the shift or the week. They stay on our books, so you skip the hiring paperwork.</p></div>
+            <div class="h-way"><h3>Contract</h3><p>Staff for a set project or season, with a clear start and end date.</p></div>
+            <div class="h-way"><h3>Permanent</h3><p>We find, screen and shortlist candidates. You choose who to hire.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="h-section" aria-labelledby="h-values">
+        <div class="h-wrap">
+          <h2 id="h-values">How we work</h2>
+          <p class="h-intro">Five things we hold ourselves to on every placement.</p>
+          <div class="h-values">
+            <div class="h-value"><h3>Integrity</h3><p>Honest, transparent dealings with clients and workers.</p></div>
+            <div class="h-value"><h3>Safety</h3><p>Clients, candidates and suppliers come first, on every site.</p></div>
+            <div class="h-value"><h3>Quality</h3><p>Careful recruiting, and feedback after every placement.</p></div>
+            <div class="h-value"><h3>Innovation</h3><p>We keep improving how we recruit, roster and report.</p></div>
+            <div class="h-value"><h3>Sustainability</h3><p>Environmental care is part of how we plan and operate.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="h-section" aria-labelledby="h-where">
+        <div class="h-wrap">
+          <h2 id="h-where">Where we work</h2>
+          <p class="h-intro">Based in Sydney, supplying staff across Australia.</p>
+          <ul class="h-cities"><li>Sydney</li><li>Melbourne</li><li>Brisbane</li><li>Perth</li><li>Adelaide</li><li>Canberra</li><li>Gold Coast</li></ul>
+        </div>
+      </section>
+
+      <section class="h-section h-contact" id="contact" aria-labelledby="h-contact">
+        <div class="h-wrap">
+          <h2 id="h-contact">Talk to us</h2>
+          <p class="h-intro">Tell us the role, the site and the start date, and we'll get back to you quickly.</p>
+          <div class="h-contact-grid">
+            <div><h3>Phone</h3><p><a href="tel:+61401106029">0401 106 029</a></p></div>
+            <div><h3>Email</h3><p><a href="mailto:info@umamanagement.com.au">info@umamanagement.com.au</a></p></div>
+            <div><h3>Office</h3><p>Unit 3/25 Loyalty Rd<br>North Rocks NSW 2151</p></div>
+          </div>
+          <div class="h-actions">
+            <a class="h-btn h-btn-solid" href="mailto:info@umamanagement.com.au?subject=Staff%20request">Request staff</a>
+            <a class="h-btn" href="mailto:info@umamanagement.com.au?subject=Job%20application">Apply for work</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="h-foot">
+      <div class="h-wrap">
+        <span>&copy; <span data-home-year>2026</span> UMA Management Services Pty Ltd</span>
+        <nav aria-label="Footer">
+          <a href="https://www.facebook.com/profile.php?id=61554846055938" rel="noopener">Facebook</a>
+          <a href="https://www.instagram.com/uma_management" rel="noopener">Instagram</a>
+          <a href="#login" data-home-login>Staff and driver login</a>
+        </nav>
+      </div>
+    </footer>
+  </div>
   <div id="shell">
     <nav id="sidebar" aria-label="Main navigation"></nav>
     <div id="main">
