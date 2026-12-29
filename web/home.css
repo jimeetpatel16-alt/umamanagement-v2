@@ -214,3 +214,4 @@
   .u-slides div { animation: none; }
   .u-slides div:first-child { opacity: 1; }
 }
+#home .u-hero h1, #home .u-hero p, #home .u-cta h2, #home .u-cta p { color: #fff; }

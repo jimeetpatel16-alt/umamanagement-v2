@@ -12,7 +12,7 @@ const CSP = [
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
-  "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://umamanagement.com.au",
+  "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org",
   `connect-src 'self' ${CONNECT.join(' ')}`,
   "worker-src 'self' blob:",
   "frame-src 'self' blob: https://www.google.com",
