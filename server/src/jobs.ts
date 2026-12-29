@@ -43,7 +43,7 @@ export function dueReminder(expiryDate: string, today: string, reminderDays: num
   return { key, days, kind: days === 0 ? ('today' as const) : ('expiring' as const) };
 }
 
-export type DailySummary = { date: string; reminders: number; expiredMarked: number; driversChecked: number; driversOverdue: number; digests: number; ranAt: string; trigger: string };
+export type DailySummary = { date: string; reminders: number; expiredMarked: number; driversChecked: number; driversOverdue: number; digests: number; invoicesOverdue: number; ranAt: string; trigger: string };
 
 export async function runDailyCompliance(env: AppEnv, trigger: 'schedule' | 'cron' | 'manual' = 'schedule', force = false): Promise<DailySummary | null> {
   const today = localToday(env);
@@ -112,10 +112,42 @@ export async function runDailyCompliance(env: AppEnv, trigger: 'schedule' | 'cro
     });
   }
 
-  const summary: DailySummary = { date: today, reminders, expiredMarked, driversChecked: drivers.size, driversOverdue, digests: digest.size, ranAt: env.clock().toISOString(), trigger };
+  const invoicesOverdue = await flagOverdueInvoices(env, today);
+  const summary: DailySummary = { date: today, reminders, expiredMarked, driversChecked: drivers.size, driversOverdue, digests: digest.size, invoicesOverdue, ranAt: env.clock().toISOString(), trigger };
   await env.store.put('_jobs', 'last-daily', summary);
   await logActivity(env, null, { action: 'data_update', entity: 'system', entityId: 'daily-compliance', summary: `Daily compliance check: ${reminders} reminder${reminders === 1 ? '' : 's'} sent, ${expiredMarked} document${expiredMarked === 1 ? '' : 's'} expired, ${driversOverdue} driver${driversOverdue === 1 ? '' : 's'} overdue`, companyIds: [] });
   return summary;
+}
+
+function addDays(date: string, n: number) {
+  return new Date(Date.parse(date + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+}
+/** Tells Main Admins and Managers once when a sent invoice passes its due date. */
+export async function flagOverdueInvoices(env: AppEnv, today: string) {
+  const settings = (await env.store.get('settings', 'config'))?.data || {};
+  const defaultTerms = Number(settings.invoiceTermsDays ?? 14) || 0;
+  const late: { id: string; data: any; due: string }[] = [];
+  for (const d of await env.store.list('invoices')) {
+    const inv = d.data || {};
+    if (inv.status !== 'Sent' || inv.overdueNotifiedAt) continue;
+    const issued = String(inv.issuedDate || inv.createdAt || '').slice(0, 10);
+    if (!issued) continue;
+    const due = inv.dueDate || addDays(issued, inv.termsDays != null ? Number(inv.termsDays) || 0 : defaultTerms);
+    if (due < today) late.push({ id: d.id, data: inv, due });
+  }
+  if (!late.length) return 0;
+  const money = (n: number) => '$' + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const total = (inv: any) => (Number(inv.subtotal ?? inv.total) || 0) * (settings.invoiceGst === 'add10' ? 1.1 : 1);
+  const lines = late.map((l) => `${l.data.invoiceRef} ${l.data.companyName}: ${money(total(l.data))}, due ${l.due}`);
+  const recipients = (await recipientsFor(env, { includeManagers: true })).filter((r) => r.account.role !== 'admin' || r.account.adminPermissions.includes('finance.view'));
+  await notify(env, recipients, {
+    type: 'invoice_overdue',
+    title: late.length === 1 ? `Invoice ${late[0].data.invoiceRef} is overdue` : `${late.length} invoices are overdue`,
+    body: lines.slice(0, 30).join('\n'),
+    link: 'invoices',
+  });
+  for (const l of late) await env.store.put('invoices', l.id, { ...l.data, overdueNotifiedAt: env.clock().toISOString() });
+  return late.length;
 }
 
 /** Checks every 15 minutes whether today's run (from 7am) has happened yet. */

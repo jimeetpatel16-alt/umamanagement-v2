@@ -626,7 +626,9 @@ const XL = (function () {
       const row = sheet.getRow(i);
       const vals = {};
       row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-        vals[colNumber] = String(cell.value == null ? '' : cell.value).trim().toLowerCase();
+        const v = cell.value;
+        const t = v && typeof v === 'object' && Array.isArray(v.richText) ? v.richText.map((x) => x.text).join('') : v == null ? '' : String(v);
+        vals[colNumber] = t.trim().toLowerCase();
       });
       if (Object.values(vals).some((v) => v.includes('driver name') || v === 'driver')) {
         headerRowIdx = i;
@@ -634,7 +636,7 @@ const XL = (function () {
         break;
       }
     }
-    if (!headerRowIdx) throw new Error('Could not find a header row containing "Driver Name" in this file.');
+    if (!headerRowIdx) throw new Error('No "Driver" column found in the first 15 rows. Use the Daily entry template, or head one column Driver.');
 
     const fieldFor = (text) => {
       const t = text;
@@ -658,7 +660,7 @@ const XL = (function () {
       const f = fieldFor(text);
       if (f && !(f in fieldCols)) fieldCols[f] = Number(colNum);
     });
-    if (!fieldCols.driverName) throw new Error('Could not find a Driver Name column in this file.');
+    if (!fieldCols.driverName) throw new Error('No "Driver" column found. Use the Daily entry template, or head one column Driver.');
 
     const excelSerialToDate = (n) => {
       const utcDays = Math.floor(n - 25569);
@@ -669,45 +671,111 @@ const XL = (function () {
       if (v == null) return 0;
       if (typeof v === 'number') return v;
       if (typeof v === 'object' && 'result' in v) return Number(v.result) || 0;
-      const n = parseFloat(v);
+      const n = parseFloat(String(v).replace(/[$,\s]/g, ''));
       return isNaN(n) ? 0 : n;
+    };
+
+    // Cells can hold rich text, hyperlinks or formula results, not just plain values.
+    const cellText = (v) => {
+      if (v == null) return '';
+      if (typeof v === 'object' && !(v instanceof Date)) {
+        if (Array.isArray(v.richText)) return v.richText.map((t) => t.text).join('');
+        if ('text' in v) return String(v.text);
+        if ('result' in v) return v.result == null ? '' : String(v.result);
+      }
+      return String(v);
+    };
+    // Australian spreadsheets write 29/12/2026; JavaScript would read that as US or not at all.
+    const parseDate = (v) => {
+      if (v && typeof v === 'object' && 'result' in v) v = v.result;
+      if (v instanceof Date) return v.toISOString().slice(0, 10);
+      if (typeof v === 'number') return excelSerialToDate(v).toISOString().slice(0, 10);
+      const t = cellText(v).trim();
+      let m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2}|\d{4})$/);
+      if (m) {
+        const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+        const d = new Date(Date.UTC(y, Number(m[2]) - 1, Number(m[1])));
+        return d.getUTCMonth() === Number(m[2]) - 1 ? d.toISOString().slice(0, 10) : null;
+      }
+      m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+      return null;
+    };
+    const vehicleName = (v) => {
+      const t = cellText(v).trim().toLowerCase();
+      if (!t) return '';
+      if (t.startsWith('car')) return 'Car';
+      if (t.startsWith('van')) return 'Van';
+      return 'Other';
     };
 
     const rows = [];
     for (let i = headerRowIdx + 1; i <= (sheet.rowCount || 0); i++) {
       const row = sheet.getRow(i);
       const get = (f) => (fieldCols[f] ? row.getCell(fieldCols[f]).value : undefined);
-      const driverNameRaw = get('driverName');
-      if (driverNameRaw == null || String(driverNameRaw).trim() === '') continue;
-
-      let dateStr = null;
-      const dv = get('date');
-      if (dv instanceof Date) dateStr = dv.toISOString().slice(0, 10);
-      else if (typeof dv === 'number') dateStr = excelSerialToDate(dv).toISOString().slice(0, 10);
-      else if (typeof dv === 'string' && dv.trim()) {
-        const d = new Date(dv);
-        if (!isNaN(d.getTime())) dateStr = d.toISOString().slice(0, 10);
-      }
-
+      const driverName = cellText(get('driverName')).trim();
+      if (!driverName || /^(total|totals)$/i.test(driverName)) continue;
+      const text = (f) => cellText(get(f)).trim();
       rows.push({
         sourceRow: i,
-        date: dateStr,
-        block: get('block') ? String(get('block')).trim() : '',
-        driverName: String(driverNameRaw).trim(),
-        vehicle: get('vehicle') ? String(get('vehicle')).trim() : '',
-        companyName: get('companyName') ? String(get('companyName')).trim() : '',
+        date: parseDate(get('date')),
+        block: text('block'),
+        driverName,
+        vehicle: vehicleName(get('vehicle')),
+        companyName: text('companyName'),
         parcels: fieldCols.parcels ? cellNumber(get('parcels')) : 0,
         basePay: fieldCols.basePay ? cellNumber(get('basePay')) : null,
         bonus: fieldCols.bonus ? cellNumber(get('bonus')) : 0,
         adjustment: fieldCols.adjustment ? cellNumber(get('adjustment')) : 0,
-        paymentRef: get('paymentRef') ? String(get('paymentRef')).trim() : '',
-        status: get('status') ? String(get('status')).trim() : '',
-        notes: get('notes') ? String(get('notes')).trim() : '',
+        paymentRef: text('paymentRef'),
+        status: text('status'),
+        notes: text('notes'),
       });
     }
     return { headerRowIdx, fieldCols, rows };
   }
 
-  return { buildWorkbook, workbookToBlob, parseImportWorkbook, companyRate, colLetter };
+  // A blank sheet for the Daily entry upload, with drop-downs for vehicle and company.
+  async function buildEntryTemplate(companyNames, sampleDate) {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Daily entry', { views: [{ state: 'frozen', ySplit: 1 }] });
+    ws.columns = [
+      { header: 'Date', key: 'date', width: 13, style: { numFmt: 'dd/mm/yyyy' } },
+      { header: 'Driver', key: 'driver', width: 22 },
+      { header: 'Block', key: 'block', width: 12 },
+      { header: 'Vehicle', key: 'vehicle', width: 10 },
+      { header: 'Company', key: 'company', width: 22 },
+      { header: 'Parcels', key: 'parcels', width: 9 },
+      { header: 'Bonus', key: 'bonus', width: 9, style: { numFmt: '$#,##0.00' } },
+      { header: 'Adjustment', key: 'adjustment', width: 11, style: { numFmt: '$#,##0.00' } },
+      { header: 'Notes', key: 'notes', width: 30 },
+    ];
+    const head = ws.getRow(1);
+    head.font = { bold: true };
+    head.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE3EFE8' } };
+    const [y, m, d] = String(sampleDate).split('-').map(Number);
+    ws.addRow({ date: new Date(Date.UTC(y, m - 1, d)), driver: 'Example Driver', block: 'B1', vehicle: 'Van', company: companyNames[0] || '', parcels: 120, bonus: 0, adjustment: 0, notes: 'Delete this example row' });
+    const list = companyNames.join(',');
+    for (let r = 2; r <= 500; r++) {
+      ws.getCell('D' + r).dataValidation = { type: 'list', allowBlank: true, formulae: ['"Car,Van,Other"'] };
+      if (list && list.length < 250) ws.getCell('E' + r).dataValidation = { type: 'list', allowBlank: true, formulae: ['"' + list.replace(/"/g, '') + '"'] };
+      ws.getCell('A' + r).numFmt = 'dd/mm/yyyy';
+    }
+    const help = wb.addWorksheet('How to fill in');
+    help.getColumn(1).width = 90;
+    [
+      'One row per driver per block.',
+      'Date: day/month/year. Leave it empty to use the date picked on the Daily entry page.',
+      'Driver: their name as it appears in the app. A new name adds a new driver.',
+      'Vehicle: Car, Van or Other.',
+      'Company: must match a company in the app (pick from the list).',
+      'Parcels: needed for companies that pay per parcel.',
+      'Pay is worked out from the company rates when you upload, so there is no pay column.',
+    ].forEach((t) => help.addRow([t]));
+    help.getRow(1).font = { bold: true };
+    return wb;
+  }
+
+  return { buildWorkbook, workbookToBlob, parseImportWorkbook, buildEntryTemplate, companyRate, colLetter };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = XL;

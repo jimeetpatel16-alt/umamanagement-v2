@@ -22,6 +22,7 @@ export const EVENT_TYPES: Record<string, { label: string; email: boolean; sms: b
   driver_suspended: { label: 'A driver is suspended or reinstated', email: true, sms: true, severity: 'critical' },
   company_updated: { label: 'A Sub-Admin changes a company', email: false, sms: false, severity: 'info' },
   security: { label: 'Account and security changes', email: true, sms: false, severity: 'critical' },
+  invoice_overdue: { label: 'An invoice is past its due date', email: true, sms: false, severity: 'warning' },
 };
 
 export type Notice = {

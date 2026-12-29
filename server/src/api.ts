@@ -388,18 +388,33 @@ function visibleToAccount(collection: string, row: { id: string; data: any }, ac
 // Drivers, Labour and Sub-Admins see only harmless Settings fields (never bank, ABN or rate details).
 const PUBLIC_SETTINGS = ['businessName', 'failureReasons', 'routeDepotAddress', 'compliance'];
 export const PLATFORM_SETTINGS_KEYS = ['compliance', 'security', 'notifications'];
-const COMPANY_FINANCE_FIELDS = ['carRate', 'vanRate', 'otherRate', 'rate', 'rateType', 'deliveryRate', 'warehouseRate', 'abn', 'bankName', 'bsb', 'accountNumber'];
+const COMPANY_FINANCE_FIELDS = ['carRate', 'vanRate', 'otherRate', 'chargeCarRate', 'chargeVanRate', 'chargeOtherRate', 'labourPayRate', 'termsDays',
+  'rate', 'rateType', 'deliveryRate', 'warehouseRate', 'abn', 'bankName', 'bsb', 'accountNumber'];
+// What a company is billed is for Main Admins, Managers and invoice staff only.
+const RECORD_BILLING_FIELDS = ['charge', 'invoiceId'];
+const withoutBilling = (records: any[]) => records.map((r) => { const out = { ...r }; for (const k of RECORD_BILLING_FIELDS) delete out[k]; return out; });
+
+// Works out the charge for a record from the company's rates (same rule as the app).
+async function chargeFor(env: AppEnv, rec: any, companies?: any[]) {
+  const list = companies || (await env.store.list('companies')).map((d) => d.data);
+  const c = list.find((x: any) => String(x?.name || '') === String(rec?.companyName || ''));
+  if (!c) return 0;
+  const field = ({ Car: 'chargeCarRate', Van: 'chargeVanRate' } as Record<string, string>)[String(rec.vehicle || 'Car')] || 'chargeOtherRate';
+  const rate = Number(c[field]) || 0;
+  return Math.round((c.rateType === 'per_parcel' ? rate * (Number(rec.parcels) || 0) : rate) * 100) / 100;
+}
 
 function publicView(collection: string, data: any, account: Account, ctx: Ctx) {
   if (account.role === 'subadmin' && ctx.scope) {
     const view = subadminView(collection, data, ctx.scope);
     if (collection === 'companies') { const out = { ...view }; for (const k of COMPANY_FINANCE_FIELDS) delete out[k]; return out; }
+    if (collection === 'days') return { ...view, records: withoutBilling(view.records || []) };
     if (collection !== 'settings') return view;
   }
   if (collection === 'days' && account.role === 'driver') {
     // A driver sees only their own lines of a shared daily sheet.
     const driverName = String(ctx.ownDriver?.name || account.name).trim().toLowerCase();
-    return { ...data, records: (data?.records || []).filter((r: any) => String(r.driverName || r.driver_name || '').trim().toLowerCase() === driverName) };
+    return { ...data, records: withoutBilling((data?.records || []).filter((r: any) => String(r.driverName || r.driver_name || '').trim().toLowerCase() === driverName)) };
   }
   if (collection === 'driverDocuments') { const { fileKey, sha256, ...rest } = data || {}; return rest; }
   if (collection !== 'settings') return data;
@@ -843,7 +858,20 @@ async function api(request: Request, env: Env): Promise<Response> {
         const incoming: any[] = Array.isArray(body.records) ? body.records : [];
         if (incoming.some((r) => !recordInScope(r, scope))) return fail('You can only enter records for the companies assigned to you.', 403);
         const keep = (existing?.records || []).filter((r: any) => !recordInScope(r, scope));
-        body = { ...(existing || {}), ...body, records: [...keep, ...incoming] };
+        // Sub-Admins can't see billing, so keep what's there (or work it out) instead of trusting their copy.
+        const before = new Map<string, any>((existing?.records || []).map((r: any) => [String(r.id), r]));
+        const companies = (await env.store.list('companies')).map((d) => d.data);
+        const billed: any[] = [];
+        for (const r of incoming) {
+          const old = before.get(String(r.id));
+          const next = { ...r };
+          for (const k of RECORD_BILLING_FIELDS) delete next[k];
+          if (old?.invoiceId) next.invoiceId = old.invoiceId;
+          const sameWork = old && old.companyName === r.companyName && old.vehicle === r.vehicle && Number(old.parcels) === Number(r.parcels);
+          next.charge = sameWork && old.charge != null ? old.charge : await chargeFor(env, r, companies);
+          billed.push(next);
+        }
+        body = { ...(existing || {}), ...body, records: [...keep, ...billed] };
       } else if (['driverSubmissions', 'deliveryBlocks', 'driverAssignments'].includes(collection)) {
         const merged = { ...existing, ...body };
         const okAfter = collection === 'driverAssignments'

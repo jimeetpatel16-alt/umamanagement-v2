@@ -86,21 +86,25 @@ export const STAFF_DEFAULT_PAGES = ['dashboard', 'entry', 'records'];
 const STAFF_BASE_READ = ['settings', 'drivers', 'companies', 'days', 'rateCards', 'deliveryBlocks'];
 const STAFF_PAGE_READ: Record<string, string[]> = {
   dashboard: ['driverSubmissions', 'labourLogs', 'labourShifts', 'labour'], entry: [], records: [], drivers: ['driverDocuments'], companies: ['labour'],
-  labour: ['labour', 'labourShifts'], 'rate-cards': [], 'labour-shifts': ['labourShifts', 'labour'], summary: ['driverSubmissions'], payments: [],
-  'driver-submissions': ['driverSubmissions', 'driverAssignments'], 'delivery-blocks': [], 'driver-assignments': ['driverAssignments'],
+  labour: ['labour', 'labourShifts'], 'rate-cards': [], 'labour-shifts': ['labourShifts', 'labour'], summary: ['driverSubmissions', 'driverAssignments'], payments: [],
+  'driver-submissions': ['driverSubmissions', 'driverAssignments'], 'delivery-blocks': ['driverAssignments'], 'driver-assignments': ['driverAssignments'],
   'driver-performance': ['driverSubmissions', 'driverAssignments'], routes: ['routes', 'routePhotos'], 'labour-logs': ['labourLogs', 'labour', 'labourShifts'],
   invoices: ['invoices', 'labourShifts', 'labourLogs', 'labour'], export: ['labourShifts', 'labourLogs', 'labour', 'driverSubmissions'],
 };
 const STAFF_PAGE_WRITE: Record<string, string[]> = {
   entry: ['days', 'drivers'], records: ['days', 'drivers'], drivers: ['drivers'], companies: ['companies'], labour: ['labour', 'labourShifts'], 'rate-cards': ['rateCards'],
   'labour-shifts': ['labourShifts'], summary: ['days', 'driverSubmissions'], payments: ['days', 'drivers'], 'driver-submissions': ['driverSubmissions', 'days'],
-  'delivery-blocks': ['deliveryBlocks'], 'driver-assignments': ['driverAssignments'], routes: ['routes', 'routePhotos'], 'labour-logs': ['labourLogs'], invoices: ['invoices', 'labourLogs'],
+  'delivery-blocks': ['deliveryBlocks', 'driverAssignments'], 'driver-assignments': ['driverAssignments'], routes: ['routes', 'routePhotos'], 'labour-logs': ['labourLogs'], invoices: ['invoices', 'labourLogs', 'days'],
 };
 export const STAFF_SETTINGS_KEYS = ['nextPaymentNumber', 'nextLabourNumber', 'nextInvoiceNumber'];
 export const BANK_SETTINGS = /bank|bsb|account|abn|tfn/i;
 
+// Pages that were folded into another one; old saved access lists still work.
+const MERGED_PAGES: Record<string, string> = { payments: 'records', 'driver-assignments': 'delivery-blocks', 'driver-performance': 'summary' };
 export function staffPages(account: Account) {
-  return account.pages ? account.pages.filter((p) => STAFF_PAGES.includes(p)) : STAFF_DEFAULT_PAGES;
+  if (!account.pages) return STAFF_DEFAULT_PAGES;
+  const pages = account.pages.filter((p) => STAFF_PAGES.includes(p));
+  return [...new Set([...pages, ...pages.map((p) => MERGED_PAGES[p]).filter(Boolean)])];
 }
 export function staffCanRead(account: Account, collection: string) {
   if (STAFF_BASE_READ.includes(collection)) return true;
