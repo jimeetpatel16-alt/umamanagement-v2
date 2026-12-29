@@ -5,8 +5,8 @@ import { runMigrations } from '../src/migrations.js';
 import { makeMailer } from '../src/mail.js';
 
 describe('automatic data updates', () => {
-  it('renames the old UMA Management business name to Big Box Group, but keeps a custom name', async () => {
-    for (const [before, after] of [['UMA Management', 'Big Box Group'], ['UMA Management Services Pty Ltd', 'Big Box Group'], ['Swift Couriers', 'Swift Couriers']]) {
+  it('renames the old UMA Management business name to The Big Box Group, but keeps a custom name', async () => {
+    for (const [before, after] of [['UMA Management', 'The Big Box Group'], ['UMA Management Services Pty Ltd', 'The Big Box Group'], ['Big Box Group', 'The Big Box Group'], ['Swift Couriers', 'Swift Couriers']]) {
       const store = new MemoryStore();
       const env: any = { store, mail: makeMailer(), clock: () => new Date(), config: {} };
       await store.put('settings', 'config', { businessName: before, invoiceAbn: '12 345 678 901' });

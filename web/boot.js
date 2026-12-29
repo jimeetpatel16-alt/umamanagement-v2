@@ -6,7 +6,7 @@
     s.src = src;
     s.onload = next;
     s.onerror = function () {
-      document.getElementById('gate').textContent = 'Unable to load Big Box Group. Refresh the page or check your connection.';
+      document.getElementById('gate').textContent = 'Unable to load The Big Box Group. Refresh the page or check your connection.';
     };
     document.body.appendChild(s);
   }

@@ -118,7 +118,7 @@ const XL = (function () {
     });
     const companies = Array.from(companyPick.values());
     const wb = new ExcelJS.Workbook();
-    wb.creator = settings.businessName || 'Big Box Group';
+    wb.creator = settings.businessName || 'The Big Box Group';
     wb.created = new Date();
 
     // ---------------- Instructions ----------------

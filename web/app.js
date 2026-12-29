@@ -28,7 +28,7 @@
 
   // State
   const DEFAULT_SETTINGS = {
-    businessName: 'Big Box Group',
+    businessName: 'The Big Box Group',
     prefixFormat: 'PAY-{NUMBER}',
     nextPaymentNumber: 1,
     labourPrefixFormat: 'LAB-{NUMBER}',
@@ -572,7 +572,7 @@
   function renderSidebar() {
     const sb = document.getElementById('sidebar');
     sb.innerHTML = `
-      <div class="brand"><img class="brand-logo" src="brand/big-box-group-logo-white.svg" alt="${esc(state.settings.businessName || 'Big Box Group')}" width="168" height="42">${state.session ? bellButton('bell-side') : ''}</div>
+      <div class="brand"><img class="brand-logo" src="brand/big-box-group-logo-white.svg" alt="${esc(state.settings.businessName || 'The Big Box Group')}" width="168" height="49">${state.session ? bellButton('bell-side') : ''}</div>
       ${navHtml()}
       <div id="staffbox">
         <button class="staffbox-me" data-action="nav" data-route="account" title="My account">
@@ -2022,11 +2022,11 @@
 
   function authShell(title, sub, body, opts) {
     opts = opts || {};
-    const brand = esc(state.settings.businessName || 'Big Box Group');
+    const brand = esc(state.settings.businessName || 'The Big Box Group');
     return `
       <div class="auth-wrap">
         <div class="auth-main">
-          <div class="auth-logo"><img class="auth-logo-img" src="brand/big-box-group-logo.svg" alt="${brand}" width="220" height="54"></div>
+          <div class="auth-logo"><img class="auth-logo-img" src="brand/big-box-group-logo.svg" alt="${brand}" width="220" height="65"></div>
           <div class="auth-card" role="region" aria-label="${esc(title)}">
             ${opts.step ? `<p class="auth-step">${esc(opts.step)}</p>` : ''}
             <h1 class="auth-title">${esc(title)}</h1>
@@ -2075,7 +2075,7 @@
         ? 'Enter one of the recovery codes you saved. Each code works once.'
         : byEmail
           ? `We emailed a 6-digit code to ${esc(gateUi.codeEmail)}. It works for 10 minutes.${gateUi.newEmail ? ' Entering it also confirms this is your email.' : ''}`
-          : `Open your authenticator app and enter the 6-digit code for ${esc(state.settings.businessName || 'Big Box Group')}.`;
+          : `Open your authenticator app and enter the 6-digit code for ${esc(state.settings.businessName || 'The Big Box Group')}.`;
       html = authShell(byEmail && !gateUi.useRecovery ? 'Check your email' : 'Enter your security code', intro, `
         <form data-onsubmit="auth-mfa" novalidate>
           ${gateUi.useRecovery
@@ -2109,7 +2109,7 @@
           <button type="button" class="btn" data-action="auth-recovery-download">Download .txt</button>
         </div>
         <label class="auth-check"><input type="checkbox" id="auth-recovery-saved"> I've saved my recovery codes</label>
-        <button type="button" class="btn btn-primary auth-submit" data-action="auth-recovery-done">Continue to ${esc(state.settings.businessName || 'Big Box Group')}</button>`);
+        <button type="button" class="btn btn-primary auth-submit" data-action="auth-recovery-done">Continue to ${esc(state.settings.businessName || 'The Big Box Group')}</button>`);
     } else if (s === 'register') {
       html = registerHtml(busy);
     } else if (s === 'verify') {
@@ -6360,7 +6360,7 @@
       catch (e) { toast('Copy did not work here. Select the codes and copy them, or download them.', 'err'); }
     },
     'auth-recovery-download': () => {
-      const text = `${state.settings.businessName || 'Big Box Group'} — recovery codes\nEach code signs you in once if you lose your authenticator app.\nCreated ${new Date().toLocaleString('en-AU')}\n\n${gateUi.recovery.join('\n')}\n`;
+      const text = `${state.settings.businessName || 'The Big Box Group'} — recovery codes\nEach code signs you in once if you lose your authenticator app.\nCreated ${new Date().toLocaleString('en-AU')}\n\n${gateUi.recovery.join('\n')}\n`;
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
       a.download = 'uma-recovery-codes.txt';
@@ -7617,7 +7617,7 @@
     document.getElementById('shell').classList.add('hidden');
     document.getElementById('gate').classList.add('hidden');
     home.hidden = false;
-    document.title = 'Big Box Group | Labour hire and recruitment';
+    document.title = 'The Big Box Group | Labour hire and recruitment';
     const y = home.querySelector('[data-home-year]'); if (y) y.textContent = String(new Date().getFullYear());
     const target = anchor && document.getElementById(anchor);
     if (target) target.scrollIntoView(); else window.scrollTo(0, 0);
@@ -7626,7 +7626,7 @@
   function hideHome() { const home = homeEl(); if (home) home.hidden = true; }
   function openLoginFromHome() {
     hideHome();
-    document.title = 'Big Box Group';
+    document.title = 'The Big Box Group';
     document.getElementById('gate').classList.remove('hidden');
     gateReset(state.accountSetupRequired ? 'signup' : 'login');
     renderGate();
@@ -7723,7 +7723,7 @@
     if (!state.remoteDb) {
       document.getElementById('shell').classList.add('hidden');
       document.getElementById('gate').classList.remove('hidden');
-      document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Can’t reach the server</h1><p class="auth-sub">Big Box Group couldn’t connect. Check your internet connection, then try again.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
+      document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Can’t reach the server</h1><p class="auth-sub">The Big Box Group couldn’t connect. Check your internet connection, then try again.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
       document.getElementById('gateRetry').addEventListener('click', () => location.reload());
       return;
     }
@@ -7765,7 +7765,7 @@
         console.error('UMA startup failed:', error);
         document.getElementById('shell').classList.add('hidden');
         document.getElementById('gate').classList.remove('hidden');
-        document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Something went wrong</h1><p class="auth-sub">Big Box Group couldn’t start. Please try again, or contact your administrator if this keeps happening.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
+        document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Something went wrong</h1><p class="auth-sub">The Big Box Group couldn’t start. Please try again, or contact your administrator if this keeps happening.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
         document.getElementById('gateRetry').addEventListener('click', () => location.reload());
       }
     }
@@ -8898,11 +8898,11 @@
     }
     return window.jspdf.jsPDF;
   }
-  // The Big Box Group logo at the top of invoices and pay slips (1200 x 296 px).
+  // The Big Box Group logo at the top of invoices and pay slips (1200 x 353 px).
   let pdfLogoData = null;
   function pdfHeaderBrand(doc, s, x, INK, size) {
-    const name = s.businessName || 'Big Box Group';
-    if (pdfLogoData && /^big box group$/i.test(name.trim())) { doc.addImage(pdfLogoData, 'PNG', x, 11, 56, 13.8); return; }
+    const name = s.businessName || 'The Big Box Group';
+    if (pdfLogoData && /^(the )?big box group$/i.test(name.trim())) { doc.addImage(pdfLogoData, 'PNG', x, 9, 54, 15.9); return; }
     doc.setFont('helvetica', 'bold'); doc.setFontSize(size); doc.setTextColor(...INK);
     doc.text(name, x, 22);
   }

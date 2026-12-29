@@ -135,7 +135,7 @@ export async function sendVerifyCode(env: AppEnv, staffId: string, profile: any)
   const code = randomDigits(6);
   await env.store.put(VERIFY, staffId, { codeHash: sha256(code), attempts: 0 }, { expiresAt: Math.floor(env.clock().getTime() / 1000) + 30 * 60 });
   await env.mail.send({
-    to: profile.email, subject: 'Your Big Box Group verification code',
+    to: profile.email, subject: 'Your verification code for The Big Box Group',
     text: `Hi ${String(profile.name || '').split(' ')[0]},\n\nYour verification code is ${code}. It works for 30 minutes.\n\nIf you didn't create an account, you can ignore this email.\n\nBig Box Group`,
   });
 }

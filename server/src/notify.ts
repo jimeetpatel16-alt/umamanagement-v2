@@ -102,7 +102,7 @@ export async function notify(env: AppEnv, recipients: Recipient[], n: Notice) {
       await env.mail.send({
         to: email,
         subject: n.title,
-        text: `Hi ${String(r.profile?.name || '').split(' ')[0] || 'there'},\n\n${n.body}\n\n${link ? `Open Big Box Group: ${link}\n\n` : ''}You can change which emails you get on your My Account page.\nBig Box Group`,
+        text: `Hi ${String(r.profile?.name || '').split(' ')[0] || 'there'},\n\n${n.body}\n\n${link ? `Open The Big Box Group: ${link}\n\n` : ''}You can change which emails you get on your My Account page.\nThe Big Box Group`,
       }).catch((e) => console.warn('email failed', String(e)));
     }
     const mobile = String(r.profile?.mobile || '').trim();

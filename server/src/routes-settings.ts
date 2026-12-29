@@ -96,7 +96,7 @@ async function testEmail(request: Request, env: AppEnv) {
   const to = String(profile.email || '').trim();
   if (!to) return fail('Add your email address on your login first (Users and access), then try again.', 400);
   if (!env.mail.enabled) return fail('Email isn\u2019t set up yet. Add RESEND_API_KEY in Cloudflare (Settings > Variables and secrets).', 400);
-  const ok = await env.mail.send({ to, subject: 'Test email from Big Box Group', text: `This is a test from Big Box Group. If you're reading it, emails are working.\n\nSent from ${env.mail.from} through ${env.mail.provider === 'resend' ? 'Resend' : 'SendGrid'}.` });
+  const ok = await env.mail.send({ to, subject: 'Test email from The Big Box Group', text: `This is a test from The Big Box Group. If you're reading it, emails are working.\n\nSent from ${env.mail.from} through ${env.mail.provider === 'resend' ? 'Resend' : 'SendGrid'}.` });
   if (!ok) return fail(env.mail.provider === 'resend' ? 'Resend refused the email. Check the API key, and that the sending domain is verified in Resend.' : 'The email could not be sent. Check the email settings.', 502);
   return json({ ok: true, to });
 }
