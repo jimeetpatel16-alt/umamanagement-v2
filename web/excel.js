@@ -118,7 +118,7 @@ const XL = (function () {
     });
     const companies = Array.from(companyPick.values());
     const wb = new ExcelJS.Workbook();
-    wb.creator = settings.businessName || 'UMA Management';
+    wb.creator = settings.businessName || 'Big Box Group';
     wb.created = new Date();
 
     // ---------------- Instructions ----------------
@@ -127,7 +127,7 @@ const XL = (function () {
     const lines = [
       ['HOW TO USE', true],
       ['', false],
-      ['Enter new records in the UMA Management web app (Daily Entry screen) — not directly in this file.', false],
+      ['Enter new records in the Big Box Group web app (Daily Entry screen) — not directly in this file.', false],
       ['Each record belongs to a Company. A company either pays a Fixed rate per block, or a rate Per Parcel (rate × number of parcels).', false],
       ['Each company can set a different rate for Car, Van and Other — That Day Pay looks up the right rate for the row\'s Company AND Vehicle automatically from the Companies sheet.', false],
       ['Driver Summary and Company Summary automatically calculate jobs, parcels and total pay.', false],

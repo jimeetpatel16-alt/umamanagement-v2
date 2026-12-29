@@ -985,3 +985,5 @@ td.cell-actions .btn { margin: 2px 0; }
   .enq-table .row-unread, .enq-table tr.row-unread { box-shadow: inset 3px 0 0 var(--brand-bright); }
   .enq-table tr.row-unread td:first-child { box-shadow: none; }
 }
+.brand-logo { display: block; width: 168px; height: auto; flex: none; }
+.auth-logo-img { display: block; width: 220px; height: auto; }

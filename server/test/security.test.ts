@@ -52,7 +52,7 @@ describe('sign-in and sessions', () => {
     assert.equal((await c.get('/api/auth/me')).status, 401);
     const mail = t.env.mail.sent.at(-1)!;
     assert.equal(mail.to, 'owner@example.com');
-    assert.match(mail.subject, /^\d{6} is your UMA Management sign-in code$/);
+    assert.match(mail.subject, /^\d{6} is your Big Box Group sign-in code$/);
     assert.equal((await c.post('/api/auth/mfa', { ticket: r.data.ticket, code: '000000' })).status, 401);
     const code = lastCode('owner@example.com');
     const ok = await c.post('/api/auth/mfa', { ticket: r.data.ticket, code });

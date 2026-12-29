@@ -56,7 +56,7 @@ export function envFromProcess(e: NodeJS.ProcessEnv = process.env): AppEnv {
     store, blobs,
     AI: cloudflareAi(e.CF_ACCOUNT_ID, e.CF_AI_TOKEN),
     mail: makeMailer({ resendKey: e.RESEND_API_KEY, sendgridKey: e.SENDGRID_API_KEY, from: e.MAIL_FROM, fromName: e.MAIL_FROM_NAME, dataDir }),
-    sms: e.SMS_ENABLED === '1' ? snsSms(e.AWS_REGION, e.SMS_SENDER_ID || 'UMA') : undefined,
+    sms: e.SMS_ENABLED === '1' ? snsSms(e.AWS_REGION, e.SMS_SENDER_ID || 'BigBoxGroup') : undefined,
     clock: () => new Date(),
     config: {
       storageName: storage === 'dynamo' ? 'dynamodb' : 'memory',

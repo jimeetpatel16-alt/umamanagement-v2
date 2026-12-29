@@ -25,5 +25,5 @@ bucket_name = "uma-management-private"
 binding = "AI"
 
 [vars]
-APP_NAME = "UMA Management"
+APP_NAME = "Big Box Group"
 SESSION_DAYS = "7"

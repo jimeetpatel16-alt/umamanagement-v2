@@ -271,7 +271,7 @@ async function emailCode(env: AppEnv, token: string, email: string, name: string
     return { ok: false, response: fail(`Wait ${wait} seconds before asking for another code.`, 429) };
   }
   const code = randomDigits(6);
-  const business = String(((await env.store.get('settings', 'config'))?.data || {}).businessName || 'UMA Management');
+  const business = String(((await env.store.get('settings', 'config'))?.data || {}).businessName || 'Big Box Group');
   const ok = await env.mail.send({
     to: email,
     subject: `${code} is your ${business} sign-in code`,
@@ -602,8 +602,8 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
       const code = randomDigits(6);
       await env.store.put(RESETS, c.id, { codeHash: sha256(code), attempts: 0 }, { expiresAt: Math.floor(env.clock().getTime() / 1000) + 15 * 60 });
       await env.mail.send({
-        to: email, subject: 'Your UMA Management password reset code',
-        text: `Hi ${profile.name},\n\nYour password reset code is ${code}. It works for 15 minutes.\n\nIf you didn't ask for this, you can ignore this email — your password hasn't changed.\n\nUMA Management`,
+        to: email, subject: 'Your Big Box Group password reset code',
+        text: `Hi ${profile.name},\n\nYour password reset code is ${code}. It works for 15 minutes.\n\nIf you didn't ask for this, you can ignore this email — your password hasn't changed.\n\nBig Box Group`,
       });
       await logActivity(env, { id: c.id, name: profile.name, role: profile.role }, { action: 'password_reset_requested', entity: 'auth', entityId: c.id, summary: `Password reset code sent to ${profile.name}`, companyIds: profile.companyIds || [], ip: clientIp(request) });
     }
@@ -633,7 +633,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
       await env.store.delete(RESETS, c.id);
       await deleteSessionsFor(env, c.id);
       await logActivity(env, { id: c.id, name: profile?.name, role: profile?.role }, { action: 'password_reset', entity: 'auth', entityId: c.id, summary: `${profile?.name} reset their password`, companyIds: profile?.companyIds || [], ip: clientIp(request) });
-      await securityAlert(env, c.id, 'Your password was reset', '', false, 'Your UMA Management password was reset using an emailed code. If this wasn\u2019t you, contact your administrator straight away.');
+      await securityAlert(env, c.id, 'Your password was reset', '', false, 'Your Big Box Group password was reset using an emailed code. If this wasn\u2019t you, contact your administrator straight away.');
       return json({ ok: true });
     }
     return fail('That code is not right or has expired.', 401);
@@ -655,7 +655,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     await putAuth(env, account.id, { ...row, ...noPin, pwHash: await hashPassword(String(body.password)), passwordChangedAt: env.clock().toISOString() });
     await deleteSessionsFor(env, account.id, sha256(getCookie(request, COOKIE)));
     await logActivity(env, account, { action: 'password_changed', entity: 'auth', entityId: account.id, summary: `${account.name} changed their password (other devices signed out)`, companyIds: account.companyIds, ip: clientIp(request) });
-    await securityAlert(env, account.id, 'Your password was changed', '', false, 'Your UMA Management password was just changed and your other devices were signed out. If this wasn\u2019t you, reset your password now and tell your administrator.');
+    await securityAlert(env, account.id, 'Your password was changed', '', false, 'Your Big Box Group password was just changed and your other devices were signed out. If this wasn\u2019t you, reset your password now and tell your administrator.');
     return json({ ok: true });
   }
 
@@ -700,8 +700,8 @@ export async function userAdminRoutes(request: Request, env: AppEnv, path: strin
     let emailed = false;
     if (target.email) {
       emailed = await env.mail.send({
-        to: target.email, subject: 'Set up your UMA Management login',
-        text: `Hi ${target.name},\n\n${account.name} has set up a UMA Management login for you (${roleLabel(target.role)}).\n\nOpen this link within 3 days to choose your password${isElevated(target) ? ' and turn on two-factor authentication' : ''}:\n${link}\n\nUMA Management`,
+        to: target.email, subject: 'Set up your Big Box Group login',
+        text: `Hi ${target.name},\n\n${account.name} has set up a Big Box Group login for you (${roleLabel(target.role)}).\n\nOpen this link within 3 days to choose your password${isElevated(target) ? ' and turn on two-factor authentication' : ''}:\n${link}\n\nBig Box Group`,
       }) && env.mail.enabled;
     }
     await logActivity(env, account, { action: 'invite_sent', entity: 'staff', entityId: targetId, summary: `${account.name} ${emailed ? 'emailed' : 'created'} a setup link for ${target.name}`, companyIds: target.companyIds, ip: clientIp(request) });

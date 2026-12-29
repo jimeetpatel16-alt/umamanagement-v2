@@ -168,7 +168,7 @@ const HELP_MODELS = ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama
 // Things the assistant can do for the user. The app only offers the ones the
 // user's role can use, and every one is shown as a button the user must tap.
 const HELP_ACTIONS = ['open_page', 'add_stop', 'mark_stop', 'reoptimise', 'fix_location', 'add_driver', 'clock_in', 'clock_out', 'start_work', 'finish_work'];
-const HELP_PROMPT = `You are the built-in assistant of "UMA Management", a web app an Australian delivery/labour business uses every day.
+const HELP_PROMPT = `You are the built-in assistant of "Big Box Group", a web app an Australian delivery/labour business uses every day.
 Pages: Dashboard (today's totals), Daily Entry (enter each driver's deliveries per company), Records (past entries), Drivers, Companies (delivery companies and rates; labour sites and their clock-in locations), Labour (workers), Rate Cards, Labour Shifts, Driver Summary (pay per driver), Payments, Driver Submissions (drivers' daily reports to approve), Delivery Blocks, Driver Assignments, Driver Performance, Routes (drivers' planned routes), Labour Logs (clock-in/out), Invoices (create and download PDF), Excel Export, Settings (business details, failure reasons, depot address, logins and staff access).
 Drivers: Route (upload the run sheet Excel or label photos -> "Plan my route"; each stop has Delivered / Failed / Edit / Do next; "Fix with AI" or "Place pin" fixes a wrong location; Re-optimise), Today's Deliveries (Start work, then Finish work with delivered/failed counts), My Submissions.
 Labour: Today (Clock in / Clock out — must be at the company's site), My Shifts, My Logs.
@@ -503,7 +503,7 @@ async function api(request: Request, env: Env): Promise<Response> {
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
-  if (path === '/api/health' && method === 'GET') return json({ ok: await env.store.ping(), shared: true, service: 'UMA Management', storage: env.config.storageName });
+  if (path === '/api/health' && method === 'GET') return json({ ok: await env.store.ping(), shared: true, service: 'Big Box Group', storage: env.config.storageName });
 
   // Cross-site request protection: changes must come from this website's own pages.
   if (method !== 'GET' && method !== 'HEAD' && !path.startsWith('/api/cron/')) {

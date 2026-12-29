@@ -28,7 +28,7 @@
 
   // State
   const DEFAULT_SETTINGS = {
-    businessName: 'UMA Management',
+    businessName: 'Big Box Group',
     prefixFormat: 'PAY-{NUMBER}',
     nextPaymentNumber: 1,
     labourPrefixFormat: 'LAB-{NUMBER}',
@@ -572,7 +572,7 @@
   function renderSidebar() {
     const sb = document.getElementById('sidebar');
     sb.innerHTML = `
-      <div class="brand"><div class="brand-mark">UM</div><div class="brand-text">${esc(state.settings.businessName || 'UMA Management')}</div>${state.session ? bellButton('bell-side') : ''}</div>
+      <div class="brand"><img class="brand-logo" src="brand/big-box-group-logo-white.svg" alt="${esc(state.settings.businessName || 'Big Box Group')}" width="168" height="42">${state.session ? bellButton('bell-side') : ''}</div>
       ${navHtml()}
       <div id="staffbox">
         <button class="staffbox-me" data-action="nav" data-route="account" title="My account">
@@ -1717,7 +1717,7 @@
       const blob = await XL.workbookToBlob(wb);
       const stamp = todayStr();
       const label = exportUi.mode === 'all' ? 'All' : exportUi.mode === 'today' ? 'Today' : exportUi.mode === 'range' ? 'Range' : exportUi.mode === 'company' ? (exportUi.company || 'Company') : (exportUi.driver || 'Driver');
-      await downloadBlobInBrowser(blob, `UMA-Management-${label}-${stamp}.xlsx`);
+      await downloadBlobInBrowser(blob, `Big-Box-Group-${label}-${stamp}.xlsx`);
       toast('Workbook generated. Check your browser Downloads folder.', 'ok');
     } catch (e) {
       if (e && e.code === 'declined') return;
@@ -2022,11 +2022,11 @@
 
   function authShell(title, sub, body, opts) {
     opts = opts || {};
-    const brand = esc(state.settings.businessName || 'UMA Management');
+    const brand = esc(state.settings.businessName || 'Big Box Group');
     return `
       <div class="auth-wrap">
         <div class="auth-main">
-          <div class="auth-logo"><span class="brand-mark">UM</span><span>${brand}</span></div>
+          <div class="auth-logo"><img class="auth-logo-img" src="brand/big-box-group-logo.svg" alt="${brand}" width="220" height="54"></div>
           <div class="auth-card" role="region" aria-label="${esc(title)}">
             ${opts.step ? `<p class="auth-step">${esc(opts.step)}</p>` : ''}
             <h1 class="auth-title">${esc(title)}</h1>
@@ -2075,7 +2075,7 @@
         ? 'Enter one of the recovery codes you saved. Each code works once.'
         : byEmail
           ? `We emailed a 6-digit code to ${esc(gateUi.codeEmail)}. It works for 10 minutes.${gateUi.newEmail ? ' Entering it also confirms this is your email.' : ''}`
-          : `Open your authenticator app and enter the 6-digit code for ${esc(state.settings.businessName || 'UMA Management')}.`;
+          : `Open your authenticator app and enter the 6-digit code for ${esc(state.settings.businessName || 'Big Box Group')}.`;
       html = authShell(byEmail && !gateUi.useRecovery ? 'Check your email' : 'Enter your security code', intro, `
         <form data-onsubmit="auth-mfa" novalidate>
           ${gateUi.useRecovery
@@ -2109,7 +2109,7 @@
           <button type="button" class="btn" data-action="auth-recovery-download">Download .txt</button>
         </div>
         <label class="auth-check"><input type="checkbox" id="auth-recovery-saved"> I've saved my recovery codes</label>
-        <button type="button" class="btn btn-primary auth-submit" data-action="auth-recovery-done">Continue to ${esc(state.settings.businessName || 'UMA Management')}</button>`);
+        <button type="button" class="btn btn-primary auth-submit" data-action="auth-recovery-done">Continue to ${esc(state.settings.businessName || 'Big Box Group')}</button>`);
     } else if (s === 'register') {
       html = registerHtml(busy);
     } else if (s === 'verify') {
@@ -6360,7 +6360,7 @@
       catch (e) { toast('Copy did not work here. Select the codes and copy them, or download them.', 'err'); }
     },
     'auth-recovery-download': () => {
-      const text = `${state.settings.businessName || 'UMA Management'} — recovery codes\nEach code signs you in once if you lose your authenticator app.\nCreated ${new Date().toLocaleString('en-AU')}\n\n${gateUi.recovery.join('\n')}\n`;
+      const text = `${state.settings.businessName || 'Big Box Group'} — recovery codes\nEach code signs you in once if you lose your authenticator app.\nCreated ${new Date().toLocaleString('en-AU')}\n\n${gateUi.recovery.join('\n')}\n`;
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
       a.download = 'uma-recovery-codes.txt';
@@ -7617,7 +7617,7 @@
     document.getElementById('shell').classList.add('hidden');
     document.getElementById('gate').classList.add('hidden');
     home.hidden = false;
-    document.title = 'UMA Management Services | Labour hire and recruitment';
+    document.title = 'Big Box Group | Labour hire and recruitment';
     const y = home.querySelector('[data-home-year]'); if (y) y.textContent = String(new Date().getFullYear());
     const target = anchor && document.getElementById(anchor);
     if (target) target.scrollIntoView(); else window.scrollTo(0, 0);
@@ -7626,7 +7626,7 @@
   function hideHome() { const home = homeEl(); if (home) home.hidden = true; }
   function openLoginFromHome() {
     hideHome();
-    document.title = 'UMA Management';
+    document.title = 'Big Box Group';
     document.getElementById('gate').classList.remove('hidden');
     gateReset(state.accountSetupRequired ? 'signup' : 'login');
     renderGate();
@@ -7723,7 +7723,7 @@
     if (!state.remoteDb) {
       document.getElementById('shell').classList.add('hidden');
       document.getElementById('gate').classList.remove('hidden');
-      document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Can’t reach the server</h1><p class="auth-sub">UMA Management couldn’t connect. Check your internet connection, then try again.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
+      document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Can’t reach the server</h1><p class="auth-sub">Big Box Group couldn’t connect. Check your internet connection, then try again.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
       document.getElementById('gateRetry').addEventListener('click', () => location.reload());
       return;
     }
@@ -7765,7 +7765,7 @@
         console.error('UMA startup failed:', error);
         document.getElementById('shell').classList.add('hidden');
         document.getElementById('gate').classList.remove('hidden');
-        document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Something went wrong</h1><p class="auth-sub">UMA Management couldn’t start. Please try again, or contact your administrator if this keeps happening.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
+        document.getElementById('gate').innerHTML = `<div class="auth-wrap"><div class="auth-main"><div class="auth-card"><h1 class="auth-title">Something went wrong</h1><p class="auth-sub">Big Box Group couldn’t start. Please try again, or contact your administrator if this keeps happening.</p><button class="btn btn-primary auth-submit" type="button" id="gateRetry">Try again</button></div></div></div>`;
         document.getElementById('gateRetry').addEventListener('click', () => location.reload());
       }
     }
@@ -8890,7 +8890,21 @@
     await loadScriptOnce('vendor/jspdf.umd.min.js');
     await loadScriptOnce('vendor/jspdf.plugin.autotable.min.js');
     if (!window.jspdf || !window.jspdf.jsPDF) throw new Error('The PDF tool did not load. Refresh the page and try again.');
+    if (pdfLogoData === null) {
+      try {
+        const blob = await (await fetch('brand/big-box-group-logo.png', { cache: 'force-cache' })).blob();
+        pdfLogoData = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
+      } catch (e) { pdfLogoData = ''; }
+    }
     return window.jspdf.jsPDF;
+  }
+  // The Big Box Group logo at the top of invoices and pay slips (1200 x 296 px).
+  let pdfLogoData = null;
+  function pdfHeaderBrand(doc, s, x, INK, size) {
+    const name = s.businessName || 'Big Box Group';
+    if (pdfLogoData && /^big box group$/i.test(name.trim())) { doc.addImage(pdfLogoData, 'PNG', x, 11, 56, 13.8); return; }
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(size); doc.setTextColor(...INK);
+    doc.text(name, x, 22);
   }
   function invoiceDates(inv) {
     const issued = String(inv.issuedDate || inv.createdAt || todayStr()).slice(0, 10);
@@ -8917,15 +8931,14 @@
     const company = state.companies.find((c) => c.id === inv.companyId) || {};
     const { issued, due } = invoiceDates(inv);
     const totals = invoiceTotals(inv);
-    const BRAND = [201, 71, 12], INK = [34, 38, 43], MUTED = [75, 84, 91], LINE = [222, 218, 213], TINT = [248, 247, 245];
+    const BRAND = [223, 93, 28], INK = [19, 31, 60], MUTED = [71, 81, 106], LINE = [221, 225, 232], TINT = [247, 248, 250];
     const money = (n) => fmtMoney(n);
 
     const doc = new JsPDF({ unit: 'mm', format: 'a4' });
     const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 16;
 
     // Header
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(18); doc.setTextColor(...INK);
-    doc.text(s.businessName || 'UMA Management', M, 22);
+    pdfHeaderBrand(doc, s, M, INK, 18);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...MUTED);
     const fromBits = [s.invoiceAbn ? 'ABN ' + s.invoiceAbn : '', s.invoicePhone, s.invoiceEmail].filter(Boolean).join('   ');
     if (fromBits) doc.text(fromBits, M, 29);
@@ -9021,13 +9034,12 @@
   // Pay slips: what each driver earned in a period, record by record.
   function drawPaySlip(doc, driverName, from, to) {
     const s = state.settings;
-    const BRAND = [201, 71, 12], INK = [34, 38, 43], MUTED = [75, 84, 91], LINE = [222, 218, 213], TINT = [248, 247, 245];
+    const BRAND = [223, 93, 28], INK = [19, 31, 60], MUTED = [71, 81, 106], LINE = [221, 225, 232], TINT = [247, 248, 250];
     const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 16;
     const recs = allRecordsFlat().filter((r) => r.driverName === driverName && r.date >= from && r.date <= to && r.status !== 'Cancelled')
       .sort((a, b) => (a.date + (a.block || '')).localeCompare(b.date + (b.block || '')));
     const driver = state.drivers.find((d) => d.name === driverName) || {};
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(...INK);
-    doc.text(s.businessName || 'UMA Management', M, 22);
+    pdfHeaderBrand(doc, s, M, INK, 16);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...MUTED);
     const fromBits = [s.invoiceAbn ? 'ABN ' + s.invoiceAbn : '', s.invoicePhone, s.invoiceEmail].filter(Boolean).join('   ');
     if (fromBits) doc.text(fromBits, M, 29);

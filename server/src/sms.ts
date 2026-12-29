@@ -9,7 +9,7 @@ export function toE164(mobile: string) {
   return /^4\d{8}$/.test(d) ? `+61${d}` : '';
 }
 
-export function snsSms(region?: string, senderId = 'UMA') {
+export function snsSms(region?: string, senderId = 'BigBoxGroup') {
   const sns = new SNSClient({ region });
   return async (to: string, text: string) => {
     const number = toE164(to);

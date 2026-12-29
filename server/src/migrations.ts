@@ -48,6 +48,17 @@ const MIGRATIONS: Migration[] = [
       return `marked ${updated} existing drivers as approved`;
     },
   },
+  {
+    // The business is now Big Box Group. Rename it if it still has the old default name.
+    id: '2026-12-big-box-group-name',
+    async run(env) {
+      const doc = await env.store.get('settings', 'config');
+      const name = String(doc?.data?.businessName || '').trim();
+      if (!doc || !/^uma management( services)?( pty ltd)?$/i.test(name)) return name ? `kept the business name "${name}"` : 'no business name saved';
+      await env.store.put('settings', 'config', { ...doc.data, businessName: 'Big Box Group' });
+      return `renamed the business from "${name}" to "Big Box Group"`;
+    },
+  },
 ];
 
 export async function runMigrations(env: AppEnv, log = console.log) {

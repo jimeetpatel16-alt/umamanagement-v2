@@ -16,7 +16,7 @@ const looksLikeEmail = (s: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s);
 
 export function makeMailer(cfg: MailConfig = {}): Mailer {
   const sent: Mail[] = [];
-  const name = (cfg.fromName || 'UMA Management').replace(/[<>"]/g, '');
+  const name = (cfg.fromName || 'Big Box Group').replace(/[<>"]/g, '');
   const provider = cfg.resendKey ? 'resend' : cfg.sendgridKey && cfg.from ? 'sendgrid' : 'none';
 
   if (provider === 'none') {
