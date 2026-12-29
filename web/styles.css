@@ -992,3 +992,4 @@ td.cell-actions .btn { margin: 2px 0; }
 .auth-logo-img { display: block; width: 220px; height: auto; }
 .ps-form .field-row { display: flex; gap: 12px; }
 .ps-form .field-row .field { flex: 1; }
+.ps-form > .field { margin-bottom: 16px; } .ps-form .field-row .field { margin-bottom: 0; }
