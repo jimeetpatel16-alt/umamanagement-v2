@@ -3343,11 +3343,114 @@
       ${people.length ? people.map(card).join('') : `<div class="card"><p class="helptext">${d.people.length ? (payRunUi.tab === 'unpaid' ? 'Everyone is paid for these dates.' : 'Nobody here yet.') : 'No pay for these dates. Try other dates or another company.'}</p></div>`}
       ${payRunUi.loading ? '<p class="helptext">Updating…</p>' : ''}`;
   }
+  // "Weekly pay" sheet for the payments team: one row per person per week, with
+  // what they earned each day, the week's total, what's already paid and what's
+  // left, and a summary of the whole period at the top. Used by the Pay run and
+  // Payment sheet downloads.
+  function weeklyPaySheet(wb, people, opts) {
+    const money = '"$"#,##0.00';
+    const navy = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF131F3C' } };
+    const soft = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F3F7' } };
+    const orange = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDEBDD' } };
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const ddmm = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const withBank = !!opts.bank && people.some((p) => p.bank);
+    const anyLabour = people.some((p) => p.kind === 'labour'), anyDriver = people.some((p) => p.kind !== 'labour');
+    // person + week rows
+    const rows = new Map();
+    for (const p of people) for (const l of p.lines) {
+      const [y, m, d] = l.date.split('-').map(Number);
+      const day = new Date(y, m - 1, d); const mon = startOfWeek(day); const wk = toDateStr(mon);
+      const key = `${wk}|${p.key || p.name}`;
+      if (!rows.has(key)) rows.set(key, { wk, mon, p, days: [0, 0, 0, 0, 0, 0, 0], n: 0, qty: 0, total: 0, paid: 0 });
+      const r = rows.get(key);
+      r.days[(day.getDay() + 6) % 7] += Number(l.amount) || 0;
+      r.n++; r.qty += Number(l.qty) || 0; r.total += Number(l.amount) || 0; if (l.paid) r.paid += Number(l.amount) || 0;
+    }
+    const list = [...rows.values()].sort((a, b) => a.wk.localeCompare(b.wk) || a.p.name.localeCompare(b.p.name));
+    const weeks = [...new Set(list.map((r) => r.wk))];
+    const total = r2(list.reduce((t, r) => t + r.total, 0)), paid = r2(list.reduce((t, r) => t + r.paid, 0));
+
+    const ws = wb.addWorksheet('Weekly pay', { properties: { tabColor: { argb: 'FFE8641E' } } });
+    const cols = [{ width: 26 }, { width: 9 }, { width: 17 }, ...Array(7).fill({ width: 11 }), { width: 8 }, { width: 10 }, { width: 13 }, { width: 13 }, { width: 13 }];
+    if (withBank) cols.push({ width: 24 }, { width: 10 }, { width: 15 });
+    ws.columns = cols;
+    ws.addRow([`${state.settings.businessName || 'The Big Box Group'}: ${opts.title}`]).font = { bold: true, size: 14, color: { argb: 'FF131F3C' } };
+    ws.addRow([opts.sub]).font = { color: { argb: 'FF555555' } };
+    ws.addRow([]);
+    // overall summary
+    const sumHead = ws.addRow(['Summary']); sumHead.font = { bold: true, size: 12 };
+    const people_n = new Set(list.map((r) => r.p.key || r.p.name)).size;
+    const sumRows = [
+      ['People paid', people_n], ['Weeks', weeks.length], ['Jobs and shifts', list.reduce((t, r) => t + r.n, 0)],
+      ['Total pay', total], ['Already paid', paid], ['Still to pay', r2(total - paid)],
+    ];
+    for (const [label, v] of sumRows) {
+      const r = ws.addRow([label, '', v]); r.getCell(1).font = { bold: true };
+      if (typeof v === 'number' && /pay|paid/i.test(label)) r.getCell(3).numFmt = money;
+      if (label === 'Still to pay') { r.getCell(3).font = { bold: true, color: { argb: 'FFC2410C' } }; }
+      r.getCell(3).alignment = { horizontal: 'right' };
+    }
+    if (weeks.length > 1) {
+      ws.addRow([]);
+      const wh = ws.addRow(['Week', '', 'People', 'Total pay', 'Paid', 'Still to pay']); wh.eachCell((c) => { c.font = { bold: true }; c.fill = soft; });
+      for (const wk of weeks) {
+        const inWk = list.filter((r) => r.wk === wk); const mon = inWk[0].mon; const sun = new Date(mon); sun.setDate(sun.getDate() + 6);
+        const t = r2(inWk.reduce((a, r) => a + r.total, 0)), pd = r2(inWk.reduce((a, r) => a + r.paid, 0));
+        const r = ws.addRow([`${ddmm(mon)} to ${ddmm(sun)}/${sun.getFullYear()}`, '', inWk.length, t, pd, r2(t - pd)]);
+        [4, 5, 6].forEach((i) => { r.getCell(i).numFmt = money; });
+      }
+    }
+    ws.addRow([]);
+    // the detail table
+    const qtyLabel = anyLabour && anyDriver ? 'Parcels / hours' : anyLabour ? 'Hours' : 'Parcels';
+    const head = ['Name', 'Type', 'Week', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun', anyLabour && !anyDriver ? 'Shifts' : 'Jobs', qtyLabel, 'Week pay', 'Paid', 'Still to pay'];
+    if (withBank) head.push('Account name', 'BSB', 'Account number');
+    const hr = ws.addRow(head); hr.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = navy; c.alignment = { vertical: 'middle', wrapText: true }; });
+    const firstData = ws.rowCount + 1;
+    let lastWk = null;
+    const subtotal = (wk) => {
+      const inWk = list.filter((r) => r.wk === wk);
+      const days = [0, 1, 2, 3, 4, 5, 6].map((i) => r2(inWk.reduce((a, r) => a + r.days[i], 0)));
+      const t = r2(inWk.reduce((a, r) => a + r.total, 0)), pd = r2(inWk.reduce((a, r) => a + r.paid, 0));
+      const r = ws.addRow(['Week total', '', '', ...days, inWk.reduce((a, x) => a + x.n, 0), r2(inWk.reduce((a, x) => a + x.qty, 0)), t, pd, r2(t - pd)]);
+      r.eachCell((c) => { c.font = { bold: true }; c.fill = orange; });
+      for (let i = 4; i <= 10; i++) r.getCell(i).numFmt = money;
+      [13, 14, 15].forEach((i) => { r.getCell(i).numFmt = money; });
+    };
+    for (const row of list) {
+      if (lastWk && lastWk !== row.wk && weeks.length > 1) subtotal(lastWk);
+      lastWk = row.wk;
+      const sun = new Date(row.mon); sun.setDate(sun.getDate() + 6);
+      const b = row.p.bank;
+      const vals = [row.p.name, row.p.kind === 'labour' ? 'Labour' : 'Driver', `${ddmm(row.mon)} to ${ddmm(sun)}`, ...row.days.map((v) => (v ? r2(v) : null)), row.n, r2(row.qty), r2(row.total), r2(row.paid), r2(row.total - row.paid)];
+      if (withBank) vals.push(b ? b.accountName : 'No bank details yet', b ? b.bsb : '', b ? b.accountNumber : '');
+      const r = ws.addRow(vals);
+      for (let i = 4; i <= 10; i++) r.getCell(i).numFmt = money;
+      [13, 14, 15].forEach((i) => { r.getCell(i).numFmt = money; });
+      r.getCell(13).font = { bold: true };
+      if (withBank) r.getCell(18).numFmt = '@';
+      if (withBank && !b) r.getCell(16).font = { italic: true, color: { argb: 'FFB45309' } };
+    }
+    const lastData = ws.rowCount;
+    if (lastWk && weeks.length > 1) subtotal(lastWk);
+    const g = ws.addRow(['Total for all weeks', '', '', ...[0, 1, 2, 3, 4, 5, 6].map((i) => r2(list.reduce((a, r) => a + r.days[i], 0))), list.reduce((a, r) => a + r.n, 0), r2(list.reduce((a, r) => a + r.qty, 0)), total, paid, r2(total - paid)]);
+    g.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = navy; });
+    for (let i = 4; i <= 10; i++) g.getCell(i).numFmt = money;
+    [13, 14, 15].forEach((i) => { g.getCell(i).numFmt = money; });
+    if (!list.length) ws.addRow(['No pay for these dates.']);
+    ws.views = [{ state: 'frozen', xSplit: 1, ySplit: firstData - 1 }];
+    if (list.length) ws.autoFilter = { from: { row: firstData - 1, column: 1 }, to: { row: lastData, column: head.length } };
+    ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+    return ws;
+  }
   async function payRunExcel() {
     const d = payRunUi.data; const { from, to } = payRunDates();
     const ExcelJS = await excelLib();
     const wb = new ExcelJS.Workbook(); wb.creator = state.settings.businessName || 'The Big Box Group';
     const head = (row) => row.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF131F3C' } }; });
+    const prCompany = payRunUi.companyId ? ((d.companies || []).find((c) => c.id === payRunUi.companyId) || {}).name || '' : 'All companies';
+    weeklyPaySheet(wb, d.people, { title: `weekly pay, ${pdfDate(from)} to ${pdfDate(to)}`, sub: `${prCompany}. Downloaded ${new Date().toLocaleString('en-AU')}.`, bank: true });
     const ws = wb.addWorksheet('Pay run');
     ws.columns = [{ width: 26 }, { width: 10 }, { width: 26 }, { width: 10 }, { width: 14 }, { width: 8 }, { width: 13 }, { width: 13 }, { width: 10 }];
     ws.addRow([`${state.settings.businessName || 'The Big Box Group'}: pay run ${pdfDate(from)} to ${pdfDate(to)}`]).font = { bold: true, size: 13 };
@@ -3519,6 +3622,10 @@
     const ExcelJS = await excelLib();
     const labour = sh.kind === 'labour';
     const wb = new ExcelJS.Workbook(); wb.creator = state.settings.businessName || 'The Big Box Group';
+    const byName = new Map();
+    const banks = new Map((sh.people || []).map((p) => [coName(p.name), p.bank]));
+    for (const l of sh.lines) { const k = l.name || 'Unnamed'; if (!byName.has(k)) byName.set(k, { name: k, kind: labour ? 'labour' : 'driver', bank: banks.get(coName(k)) || null, lines: [] }); byName.get(k).lines.push(l); }
+    weeklyPaySheet(wb, [...byName.values()], { title: `${sh.title}, weekly pay`, sub: `${sh.companyName}, ${psRange(sh)}. Downloaded ${new Date().toLocaleString('en-AU')}.`, bank: !!sh.people });
     const ws = wb.addWorksheet('Payments');
     ws.columns = [{ width: 13 }, { width: 26 }, { width: 24 }, { width: 10 }, { width: 13 }, { width: 10 }, { width: 18 }, { width: 18 }];
     ws.addRow([`${state.settings.businessName || 'The Big Box Group'}: ${sh.title}`]).font = { bold: true, size: 13 };

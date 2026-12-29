@@ -197,7 +197,12 @@ export async function paymentRoutes(request: Request, env: AppEnv, path: string,
   const doc = await env.store.get(SHEETS, m[1]);
   if (!doc || !(await canOpen(env, account, doc.data))) return fail('That payment sheet was not found or isn\u2019t shared with you.', 404);
 
-  if (!m[2] && method === 'GET') return json(await sheetOut(env, doc.id, doc.data, true));
+  if (!m[2] && method === 'GET') {
+    const out: any = await sheetOut(env, doc.id, doc.data, true);
+    // The payments team (and Main Admins with finance access) get each person's bank details for the Excel.
+    if (canSeeBank(account)) out.people = (await groupPeople(env, out.lines || [], true)).map((p: any) => ({ name: p.name, kind: p.kind, bank: p.bank }));
+    return json(out);
+  }
 
   if (m[2] === '/delete' && method === 'POST') {
     if (!managing) return fail('Only a Main Admin or Admin can remove a payment sheet.', 403);
@@ -224,19 +229,8 @@ export async function paymentRoutes(request: Request, env: AppEnv, path: string,
   return null;
 }
 
-// Pay run: everyone's pay for a date range, grouped by person, with bank details,
-// for the payments team (and Main Admins). Lines are marked paid ("done") here.
-async function payRunRoutes(request: Request, env: AppEnv, path: string, method: string) {
-  const account = await currentAccount(request, env);
-  if (!account) return fail('Sign in required.', 401);
-  if (account.role !== 'payments' && account.role !== 'admin') return fail('Only the payments team and Main Admins can see the pay run.', 403);
-  const showBank = canSeeBank(account);
-
-  if (path === '/api/pay-run' && method === 'GET') {
-    const q = new URL(request.url).searchParams;
-    const from = String(q.get('from') || ''), to = String(q.get('to') || ''), companyId = String(q.get('companyId') || '');
-    if (!isDate(from) || !isDate(to) || from > to) return fail('Choose a start date and an end date.');
-    const lines = await runLines(env, from, to, companyId || undefined);
+/** Pay lines grouped by person (driver matched by name, labour by id), each with their bank details. */
+async function groupPeople(env: AppEnv, lines: Line[], showBank: boolean) {
     const drivers = await env.store.list('drivers');
     const driverByName = new Map(drivers.map((d) => [norm(d.data?.name), d]));
     const labour = new Map((await env.store.list('labour')).map((l) => [l.id, l]));
@@ -256,6 +250,23 @@ async function payRunRoutes(request: Request, env: AppEnv, path: string, method:
         bank: bank ? (showBank ? { accountName: bank.accountName, bsb: formatBsb(bank.bsb), accountNumber: bank.accountNumber } : { accountName: bank.accountName, bsb: formatBsb(bank.bsb), accountNumber: `\u2022\u2022\u2022\u2022${bank.accountNumber.slice(-3)}` }) : null });
     }
     out.sort((a, b) => a.name.localeCompare(b.name));
+  return out;
+}
+
+// Pay run: everyone's pay for a date range, grouped by person, with bank details,
+// for the payments team (and Main Admins). Lines are marked paid ("done") here.
+async function payRunRoutes(request: Request, env: AppEnv, path: string, method: string) {
+  const account = await currentAccount(request, env);
+  if (!account) return fail('Sign in required.', 401);
+  if (account.role !== 'payments' && account.role !== 'admin') return fail('Only the payments team and Main Admins can see the pay run.', 403);
+  const showBank = canSeeBank(account);
+
+  if (path === '/api/pay-run' && method === 'GET') {
+    const q = new URL(request.url).searchParams;
+    const from = String(q.get('from') || ''), to = String(q.get('to') || ''), companyId = String(q.get('companyId') || '');
+    if (!isDate(from) || !isDate(to) || from > to) return fail('Choose a start date and an end date.');
+    const lines = await runLines(env, from, to, companyId || undefined);
+    const out = await groupPeople(env, lines, showBank);
     const companies = (await env.store.list('companies')).map((c) => ({ id: c.id, name: String(c.data?.name || ''), type: c.data?.type === 'labour' ? 'labour' : 'delivery' })).sort((a, b) => a.name.localeCompare(b.name));
     const total = round(out.reduce((t, p) => t + p.total, 0)), paid = round(out.reduce((t, p) => t + p.paid, 0));
     return json({ from, to, companyId, companies, people: out, total, paid, unpaid: round(total - paid), bankVisible: showBank });
