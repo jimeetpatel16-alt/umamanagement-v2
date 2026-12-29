@@ -950,7 +950,10 @@ table.data.compact-table td.num, table.data.compact-table th.num { width: 72px; 
 #sidebar, #mobilenav { background: var(--nav); border-right-color: var(--nav); color: var(--nav-ink); }
 #sidebar .brand-text, #mobilenav .brand-text { color: #fff; }
 .brand-mark { background: var(--brand-bright); }
-.nav-group-title { color: var(--nav-ink-2); }
+.nav-group + .nav-group { border-top: 1px solid rgba(255, 255, 255, .09); padding-top: 12px; }
+.nav-group-title { display: flex; align-items: center; gap: 8px; margin: 0 2px 6px; padding: 6px 10px; border-radius: 6px;
+  background: rgba(255, 130, 74, .14); color: var(--brand-bright); font-size: .82rem; font-weight: 700; letter-spacing: .02em; }
+.nav-group-icon { width: 16px; height: 16px; flex: none; }
 .nav-link { color: var(--nav-ink); }
 .nav-link:hover { background: var(--nav-2); color: #fff; }
 .nav-link.active { background: var(--nav-2); color: #fff; }
