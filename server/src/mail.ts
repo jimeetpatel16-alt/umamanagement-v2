@@ -7,7 +7,7 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export type Mail = { to: string; subject: string; text: string; html?: string };
+export type Mail = { to: string; subject: string; text: string; html?: string; replyTo?: string };
 export type Mailer = { enabled: boolean; provider: 'resend' | 'sendgrid' | 'none'; from: string; send: (m: Mail) => Promise<boolean>; sent: Mail[] };
 export type MailConfig = { resendKey?: string; sendgridKey?: string; from?: string; fromName?: string; dataDir?: string };
 
@@ -39,7 +39,7 @@ export function makeMailer(cfg: MailConfig = {}): Mailer {
         const res = await fetch('https://api.resend.com/emails', {
           method: 'POST',
           headers: { authorization: `Bearer ${cfg.resendKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ from: `${name} <${from}>`, to: [m.to], subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) }),
+          body: JSON.stringify({ from: `${name} <${from}>`, to: [m.to], subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}), ...(m.replyTo && looksLikeEmail(m.replyTo) ? { reply_to: m.replyTo } : {}) }),
           signal: AbortSignal.timeout(20_000),
         }).catch((e) => { console.warn('Resend unreachable', String(e)); return null; });
         if (!res || res.status >= 300) { console.warn('Resend send failed', res?.status, await res?.text().catch(() => '')); return false; }
@@ -59,6 +59,7 @@ export function makeMailer(cfg: MailConfig = {}): Mailer {
         body: JSON.stringify({
           personalizations: [{ to: [{ email: m.to }] }],
           from: { email: from, name },
+          ...(m.replyTo && looksLikeEmail(m.replyTo) ? { reply_to: { email: m.replyTo } } : {}),
           subject: m.subject,
           content: [{ type: 'text/plain', value: m.text }, ...(m.html ? [{ type: 'text/html', value: m.html }] : [])],
           tracking_settings: { click_tracking: { enable: false } },

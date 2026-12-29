@@ -117,6 +117,19 @@ describe('login levels and payment sheets', () => {
     assert.equal(g.status, 'Approved');
   });
 
+  it('works with older records: date inside the day, no record ids, company name in other capitals', async () => {
+    await t.env.store.put('days', 'legacy-day-1', { date: '2026-11-20', records: [
+      { driverName: 'Ramesh Kumar', companyName: ' ewe ', vehicle: 'Van', baseRate: 300, status: 'Pending' },
+      { driverName: 'Ramesh Kumar', companyName: 'EWE', vehicle: 'Car', baseRate: 250, status: 'Pending' },
+    ] });
+    const r = await admin.post('/api/payment-sheets', { companyId: ewe, from: '2026-11-20', to: '2026-11-20', sharedWith: [pay.id] });
+    const s = (await pay.client.get(`/api/payment-sheets/${r.data.id}`)).data;
+    assert.deepEqual(s.lines.map((l: any) => [l.date, l.amount]), [['2026-11-20', 300], ['2026-11-20', 250]]);
+    await pay.client.post(`/api/payment-sheets/${r.data.id}/paid`, { lineIds: [s.lines[0].id] });
+    const recs = (await t.env.store.get('days', 'legacy-day-1'))!.data.records;
+    assert.deepEqual(recs.map((x: any) => x.status), ['Paid', 'Pending'], 'only the chosen record is marked');
+  });
+
   it('only a Main Admin or Admin can remove a sheet', async () => {
     const s = (await pay.client.get('/api/payment-sheets')).data.sheets[0];
     assert.equal((await pay.client.post(`/api/payment-sheets/${s.id}/delete`)).status, 403);

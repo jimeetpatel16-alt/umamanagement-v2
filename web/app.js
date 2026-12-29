@@ -224,6 +224,14 @@
   function toDateStr(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 
   function getDay(date) { return state.days.find((d) => d.date === date); }
+  // A record belongs to a company if it carries that company's id, or its name
+  // matches (ignoring capitals and spaces), so older and renamed records still count.
+  const coName = (v) => String(v == null ? '' : v).trim().toLowerCase();
+  function sameCompany(rec, company) {
+    if (!rec || !company) return false;
+    if (rec.companyId && rec.companyId === company.id) return true;
+    return !!coName(rec.companyName) && coName(rec.companyName) === coName(company.name);
+  }
   function allRecordsFlat() {
     const out = [];
     state.days.forEach((day) => day.records.forEach((rec) => out.push(Object.assign({ date: day.date }, rec))));
@@ -1374,7 +1382,7 @@
         <td><div class="cell-title">${esc(c.name)}</div><div class="cell-sub">${type === 'labour' ? 'Labour hire' : 'Deliveries'}${c.contactPerson ? ', ' + esc(c.contactPerson) : ''}</div></td>
         ${billing ? `<td class="tnum">${rl.charge}</td><td class="tnum">${rl.pay}</td>
         <td class="num">${fmtMoney(m.charged)}</td><td class="num ${m.profit < 0 ? 'txt-bad' : ''}"><strong>${fmtMoney(m.profit)}</strong></td>` : ''}
-        <td class="num">${m ? m.jobs : (type === 'delivery' ? allRecordsFlat().filter((r) => r.companyName === c.name).length : state.labour.filter((l) => l.companyId === c.id).length)}</td>
+        <td class="num">${m ? m.jobs : (type === 'delivery' ? allRecordsFlat().filter((r) => sameCompany(r, c)).length : state.labour.filter((l) => l.companyId === c.id).length)}</td>
         <td>${c.active !== false ? '<span class="pill pill-paid">Active</span>' : '<span class="pill pill-cancelled">Inactive</span>'}</td>
         <td class="cell-actions">
           ${sub ? (hasPerm('companies.edit') ? `<button class="btn btn-sm" data-action="company-edit-contact" data-id="${c.id}">Edit details</button>` : '') : `<button class="btn btn-sm" data-action="company-edit" data-id="${c.id}">Edit</button>`}
@@ -1475,8 +1483,8 @@
         <legend>${title}</legend>
         <p class="helptext">${help}</p>
         <div class="field-row">
-          ${money(prefix + 'Car', `Car ($<span class="rate-unit">${unit}</span>)`, val(prefix === 'charge' ? 'chargeCarRate' : 'carRate'), true)}
-          ${money(prefix + 'Van', `Van ($<span class="rate-unit">${unit}</span>)`, val(prefix === 'charge' ? 'chargeVanRate' : 'vanRate'), true)}
+          ${money(prefix + 'Car', `Car ($<span class="rate-unit">${unit}</span>)`, val(prefix === 'charge' ? 'chargeCarRate' : 'carRate'), false)}
+          ${money(prefix + 'Van', `Van ($<span class="rate-unit">${unit}</span>)`, val(prefix === 'charge' ? 'chargeVanRate' : 'vanRate'), false)}
           ${money(prefix + 'Other', `Other ($<span class="rate-unit">${unit}</span>)`, val(prefix === 'charge' ? 'chargeOtherRate' : 'otherRate'), false)}
         </div>
       </fieldset>`;
@@ -1510,8 +1518,8 @@
             <legend>Hourly rates</legend>
             <p class="helptext">Dated rate cards (overtime, weekends, public holidays) override these once you add them.</p>
             <div class="field-row">
-              ${money('rate', 'We charge ($/hr)', isEdit ? (companyBillRate(c) || '') : '', true)}
-              ${money('labourPayRate', 'We pay labour ($/hr)', val('labourPayRate'), true)}
+              ${money('rate', 'We charge ($/hr)', isEdit ? (companyBillRate(c) || '') : '', false)}
+              ${money('labourPayRate', 'We pay labour ($/hr)', val('labourPayRate'), false)}
             </div>
           </fieldset>
           <div class="rate-margin" id="companyMarginLabour"></div>
@@ -1546,6 +1554,7 @@
           <div class="field" style="margin-bottom:12px;"><label class="field-label">Payment terms (days)</label><input type="number" name="termsDays" min="0" max="120" value="${c.termsDays != null && c.termsDays !== '' ? c.termsDays : ''}" placeholder="${Number(state.settings.invoiceTermsDays != null ? state.settings.invoiceTermsDays : 14)} (your default)"></div>
         </details>
 
+        <p class="helptext" style="margin-top:12px;">Only the company name is needed. Add rates and billing details now or later. Until a rate is added, that work shows $0 and the invoice asks for it.</p>
         <div class="modal-actions">
           <button type="button" class="btn" data-action="modal-close">Cancel</button>
           <button type="submit" class="btn btn-primary">${isEdit ? 'Save changes' : 'Add company'}</button>
@@ -1688,8 +1697,10 @@
   // View: Excel Export / Import
   const exportUi = { mode: 'all', from: '', to: '', driver: '', company: '' };
   function viewExport() {
-    const driverOpts = state.drivers.map((d) => `<option value="${esc(d.name)}">${esc(d.name)}</option>`).join('');
-    const companyOpts = state.companies.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+    const driverOpts = state.drivers.slice().sort((a, b) => String(a.name).localeCompare(String(b.name))).map((d) => `<option value="${esc(d.name)}" ${exportUi.driver === d.name ? 'selected' : ''}>${esc(d.name)}</option>`).join('');
+    const companyOpts = state.companies.slice().sort((a, b) => String(a.name).localeCompare(String(b.name))).map((c) => `<option value="${esc(c.id)}" ${exportUi.company === c.id ? 'selected' : ''}>${esc(c.name)}${c.active === false ? ' (inactive)' : ''}</option>`).join('');
+    const pick = exportPayload();
+    const pickCount = pick.days.reduce((t, d) => t + d.records.length, 0);
     return `
       <div class="view-header"><div><h1>Excel export</h1><div class="sub">One workbook, same layout as your original template</div></div></div>
       <div class="card">
@@ -1704,6 +1715,7 @@
         ${exportUi.mode === 'range' ? `<div class="field-row" style="margin-bottom:14px;"><div class="field"><label class="field-label">From</label><input type="date" value="${exportUi.from}" data-onchange="export-field" data-field="from"></div><div class="field"><label class="field-label">To</label><input type="date" value="${exportUi.to}" data-onchange="export-field" data-field="to"></div></div>` : ''}
         ${exportUi.mode === 'driver' ? `<div class="field" style="max-width:280px;margin-bottom:14px;"><label class="field-label">Driver</label><select data-onchange="export-field" data-field="driver"><option value="">Select driver…</option>${driverOpts}</select></div>` : ''}
         ${exportUi.mode === 'company' ? `<div class="field" style="max-width:280px;margin-bottom:14px;"><label class="field-label">Company</label><select data-onchange="export-field" data-field="company"><option value="">Select company…</option>${companyOpts}</select></div>` : ''}
+        <p class="helptext" style="margin-bottom:12px;">${(exportUi.mode === 'company' && !exportUi.company) || (exportUi.mode === 'driver' && !exportUi.driver) ? `Choose a ${exportUi.mode} above.` : `<strong>${pickCount} record${pickCount === 1 ? '' : 's'}</strong> will go into the workbook${exportUi.mode === 'company' && exportUi.company ? ` for ${esc((state.companies.find((c) => c.id === exportUi.company) || {}).name || '')}` : ''}.`}</p>
         <button class="btn btn-primary" data-action="export-run">⬇ Generate & download workbook</button>
         <p class="helptext" style="margin-top:12px;">Includes Instructions, Companies, Driver Payments, Driver Summary, Company Summary, Sheet1 and Daily Summary — matching your original template's sheets, columns and formulas, with payment tracking and company columns appended.</p>
       </div>
@@ -1716,7 +1728,10 @@
     if (exportUi.mode === 'today') { const t = todayStr(); days = days.filter((d) => d.date === t); }
     else if (exportUi.mode === 'range') { days = days.filter((d) => (!exportUi.from || d.date >= exportUi.from) && (!exportUi.to || d.date <= exportUi.to)); }
     else if (exportUi.mode === 'driver' && exportUi.driver) { days = days.map((d) => ({ date: d.date, records: d.records.filter((r) => r.driverName === exportUi.driver) })).filter((d) => d.records.length); }
-    else if (exportUi.mode === 'company' && exportUi.company) { days = days.map((d) => ({ date: d.date, records: d.records.filter((r) => r.companyName === exportUi.company) })).filter((d) => d.records.length); }
+    else if (exportUi.mode === 'company' && exportUi.company) {
+      const co = state.companies.find((c) => c.id === exportUi.company) || { id: '', name: exportUi.company };
+      days = days.map((d) => ({ date: d.date, records: d.records.filter((r) => sameCompany(r, co)) })).filter((d) => d.records.length);
+    }
     const driverNames = exportUi.mode === 'driver' && exportUi.driver ? [exportUi.driver] : state.drivers.map((d) => d.name);
     // Labour roster / logs / invoices aren't affected by the driver-payment
     // export mode filters above - they're always exported in full alongside
@@ -1740,13 +1755,15 @@
 
   async function runExport() {
     try {
+      if (exportUi.mode === 'company' && !exportUi.company) { toast('Choose a company first.', 'err'); return; }
+      if (exportUi.mode === 'driver' && !exportUi.driver) { toast('Choose a driver first.', 'err'); return; }
       const payload = exportPayload();
       if (!payload.days.length) { toast('No records match this export selection.', 'err'); return; }
       await excelLib();
       const wb = await XL.buildWorkbook(payload);
       const blob = await XL.workbookToBlob(wb);
       const stamp = todayStr();
-      const label = exportUi.mode === 'all' ? 'All' : exportUi.mode === 'today' ? 'Today' : exportUi.mode === 'range' ? 'Range' : exportUi.mode === 'company' ? (exportUi.company || 'Company') : (exportUi.driver || 'Driver');
+      const label = exportUi.mode === 'all' ? 'All' : exportUi.mode === 'today' ? 'Today' : exportUi.mode === 'range' ? 'Range' : exportUi.mode === 'company' ? ((state.companies.find((c) => c.id === exportUi.company) || {}).name || 'Company').replace(/[^A-Za-z0-9]+/g, '-') : (exportUi.driver || 'Driver');
       await downloadBlobInBrowser(blob, `Big-Box-Group-${label}-${stamp}.xlsx`);
       toast('Workbook generated. Check your browser Downloads folder.', 'ok');
     } catch (e) {
@@ -3138,7 +3155,7 @@
         <button class="btn btn-sm" data-action="ps-mark" data-ids="${esc(picked.map((l) => l.id).join(','))}" data-paid="0">Mark not paid</button>
         <button class="btn btn-sm btn-ghost" data-action="ps-pick-none">Clear</button></div>` : ''}
       ${lines.length ? `<div class="table-wrap"><table class="data"><thead><tr><th><input type="checkbox" data-action="ps-pick-all" ${picked.length === lines.length ? 'checked' : ''} aria-label="Select all"></th><th>Date</th><th>${labour ? 'Worker' : 'Driver'}</th><th class="num">${labour ? 'Hours' : 'Parcels'}</th><th class="num">Pay</th><th>Status</th><th></th></tr></thead><tbody>${body}</tbody></table></div>`
-        : `<div class="card"><p class="helptext">${psUi.tab === 'unpaid' ? 'Everything on this sheet has been paid.' : 'Nothing here.'}</p></div>`}`;
+        : `<div class="card"><p class="helptext">${!sh.lines.length ? `There are no ${labour ? 'approved labour hours' : 'records'} for ${esc(sh.companyName)} between ${psRange(sh)} yet. Lines appear here as soon as they're entered.` : psUi.tab === 'unpaid' ? 'Everything on this sheet has been paid.' : 'Nothing here.'}</p></div>`}`;
   }
   function psShareForm() {
     const companies = state.companies.filter((c) => c.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -3157,6 +3174,7 @@
           </div>
           <div class="field-row"><div class="field"><label class="field-label" for="ps-from">From</label><input id="ps-from" type="date" name="from" value="${toDateStr(lastMon)}" required></div>
           <div class="field"><label class="field-label" for="ps-to">To</label><input id="ps-to" type="date" name="to" value="${toDateStr(lastSun)}" required></div></div></div>
+        <div class="ps-preview" id="psPreview" role="status"></div>
         <div class="field"><label class="field-label" for="ps-title">Name <span class="muted">(optional)</span></label><input id="ps-title" name="title" placeholder="e.g. EWE week 1 pay"></div>
         <div class="field"><label class="field-label" for="ps-note">Note for the payments team <span class="muted">(optional)</span></label><textarea id="ps-note" name="note" rows="2"></textarea></div>
         <div class="field"><span class="field-label">Share with</span>
@@ -3165,6 +3183,31 @@
           : `<p class="helptext">There are no Payments logins yet. ${state.session && state.session.role === 'admin' ? 'Add one on Users and access (choose the Payments role), then come back here.' : 'Ask a Main Admin to add a Payments login for your payments team.'}</p>`}</div>
         <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit" ${people.length ? '' : 'disabled'}>Share sheet</button></div>
       </form>`;
+  }
+  // What a sheet for this company and these dates will contain (same rules as the server).
+  function psPreviewData(companyId, from, to) {
+    const co = state.companies.find((c) => c.id === companyId);
+    if (!co || !from || !to) return null;
+    let lines = [];
+    if (co.type === 'labour') lines = state.labourLogs.filter((g) => (g.companyId === co.id || (!g.companyId && sameCompany(g, co))) && g.status === 'Approved' && g.date >= from && g.date <= to).map((g) => ({ date: g.date, amount: Number(g.payAmount) || 0 }));
+    else lines = allRecordsFlat().filter((r) => sameCompany(r, co) && r.status !== 'Cancelled' && r.date >= from && r.date <= to).map((r) => ({ date: r.date, amount: finalPay(r), paid: r.status === 'Paid' }));
+    const dates = co.type === 'labour' ? state.labourLogs.filter((g) => g.companyId === co.id && g.status === 'Approved').map((g) => g.date) : allRecordsFlat().filter((r) => sameCompany(r, co) && r.status !== 'Cancelled').map((r) => r.date);
+    dates.sort();
+    return { co, count: lines.length, total: lines.reduce((t, l) => t + l.amount, 0), first: dates[0], last: dates[dates.length - 1] };
+  }
+  function psUpdatePreview(form) {
+    const box = form.querySelector('#psPreview'); if (!box) return;
+    const d = psPreviewData(form.companyId.value, form.from.value, form.to.value);
+    const btn = form.querySelector('button[type=submit]');
+    if (!d) { box.className = 'ps-preview'; box.textContent = ''; return; }
+    if (d.count) {
+      box.className = 'ps-preview ok';
+      box.innerHTML = `<strong>${d.count} line${d.count === 1 ? '' : 's'}, ${fmtMoney(d.total)} of ${d.co.type === 'labour' ? 'worker' : 'driver'} pay</strong> for ${esc(d.co.name)} on these dates.`;
+    } else {
+      box.className = 'ps-preview warn';
+      box.innerHTML = `<strong>Nothing to pay for ${esc(d.co.name)} on these dates.</strong> ${d.last ? `Its ${d.co.type === 'labour' ? 'approved hours run' : 'records run'} from ${pdfDate(d.first)} to ${pdfDate(d.last)}. Pick dates in that range.` : `There are no ${d.co.type === 'labour' ? 'approved labour hours' : 'daily records'} for it yet.`}`;
+    }
+    if (btn && psUi.people.length) btn.disabled = !d.count;
   }
   async function psDownloadExcel(sh) {
     const ExcelJS = await excelLib();
@@ -7287,7 +7330,6 @@
           siteAddress: text('siteAddress'),
           contractStartDate: text('contractStartDate'), contractEndDate: text('contractEndDate'), contractStatus: text('contractStatus') || 'Active',
         });
-        if (!data.rate) { toast('Enter what you charge this company per hour.', 'err'); return; }
         const coordsText = text('siteCoords');
         if (coordsText) {
           const pin = parseSiteCoords(coordsText);
@@ -7304,14 +7346,13 @@
           carRate: num('payCar'), vanRate: num('payVan'), otherRate: num('payOther'),
           rate: 0, registrationOpen: fd.get('registrationOpen') === '1',
         });
-        if (!data.chargeCarRate && !data.chargeVanRate) { toast('Enter what you charge this company for at least one vehicle.', 'err'); return; }
       }
       if (id) await state.db.doc('companies/' + id).update(data);
       else await state.db.collection('companies').add(Object.assign({ active: true, createdAt: new Date().toISOString() }, data));
       await loadCompanies(); closeModal(); toast(id ? 'Company saved.' : 'Company added.', 'ok'); renderView();
       if (pendingInvoice && pendingInvoice.companyId === id) {
         const p = pendingInvoice; pendingInvoice = null;
-        invoicePreviewModal(p.companyId, p.from, p.to);
+        invoicePreviewModal(p.companyId, p.from, p.to, p.layout);
       }
     },
     'staff-save': async (form) => {
@@ -8993,6 +9034,12 @@
           <div class="field"><label class="field-label">From</label><input type="date" name="from" value="${from}" required></div>
           <div class="field"><label class="field-label">To</label><input type="date" name="to" value="${to}" required></div>
         </div>
+        <div class="field" style="margin-bottom:12px;"><span class="field-label">Show on the invoice</span>
+          <div class="seg-choice">
+            <label class="seg-option"><input type="radio" name="layout" value="daily" checked><span>Daily totals</span></label>
+            <label class="seg-option"><input type="radio" name="layout" value="lines"><span>Every record</span></label>
+          </div>
+          <p class="helptext">Daily totals put one line per day on the invoice (blocks or hours, and the amount). Every record lists each block or shift.</p></div>
         ${missing.length ? `<p class="helptext">${missing.length === 1 ? `${esc(missing[0].name)} has` : `${missing.length} companies have`} no charge rate yet. You can pick ${missing.length === 1 ? 'it' : 'them'} and add the rate before the invoice is made.</p>` : ''}
         <div class="modal-actions">
           <button type="button" class="btn" data-action="modal-close">Cancel</button>
@@ -9010,15 +9057,16 @@
     }
     const unitRate = (r) => Number(company[VEHICLE_CHARGE_FIELD[r.vehicle || 'Car'] || 'chargeOtherRate']) || 0;
     return allRecordsFlat()
-      .filter((r) => r.companyName === company.name && !r.invoiceId && r.status !== 'Cancelled' && r.date >= from && r.date <= to)
+      .filter((r) => sameCompany(r, company) && !r.invoiceId && r.status !== 'Cancelled' && r.date >= from && r.date <= to)
       .sort((a, b) => (a.date + a.block).localeCompare(b.date + b.block))
       .map((r) => ({ recordId: r.id, date: r.date, driverName: r.driverName, block: r.block || '', vehicle: r.vehicle || 'Car', parcels: Number(r.parcels) || 0, rate: unitRate(r), amount: recordCharge(r), payAmount: finalPay(r) }));
   }
-  function invoicePreviewModal(companyId, from, to) {
+  function invoicePreviewModal(companyId, from, to, layout) {
+    layout = layout === 'lines' ? 'lines' : 'daily';
     const company = state.companies.find((c) => c.id === companyId);
     if (!company) return;
     if (!hasChargeRates(company)) {
-      pendingInvoice = { companyId, from, to };
+      pendingInvoice = { companyId, from, to, layout };
       openModal(`
         <div class="modal-head"><h3>Invoice for ${esc(company.name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
         <div class="banner banner-warn"><strong>${esc(company.name)} has no charge rate yet</strong><span>Add what you charge them${(company.type || 'delivery') === 'labour' ? ' per hour' : ' for each vehicle'}. The invoice is worked out from it, and you'll come straight back here.</span></div>
@@ -9033,7 +9081,30 @@
     const total = Math.round(items.reduce((t, li) => t + (Number(li.amount) || 0), 0) * 100) / 100;
     const payTotal = Math.round(items.reduce((t, li) => t + (Number(li.payAmount) || 0), 0) * 100) / 100;
     const zero = items.filter((li) => !Number(li.amount)).length;
-    invoiceDraft = { type: delivery ? 'delivery' : 'labour', companyId, companyName: company.name, from, to, lineItems: items, total, payTotal };
+    invoiceDraft = { type: delivery ? 'delivery' : 'labour', companyId, companyName: company.name, from, to, lineItems: items, total, payTotal, layout };
+    if (layout === 'daily' && items.length) {
+      const view = invoiceTable({ type: invoiceDraft.type, layout, lineItems: items }, true);
+      const totals0 = invoiceTotals({ subtotal: total });
+      openModal(`
+        <div class="modal-head"><h3>Invoice for ${esc(company.name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+        <p class="helptext" style="margin-bottom:10px;">${pdfDate(from)} to ${pdfDate(to)}: ${view.rows.length} day${view.rows.length === 1 ? '' : 's'}, ${items.length} ${delivery ? 'record' : 'shift'}${items.length === 1 ? '' : 's'}. One line per day on the invoice.</p>
+        ${zero ? `<div class="banner banner-warn"><strong>${zero} ${delivery ? 'record' : 'shift'}${zero === 1 ? ' has' : 's have'} no charge</strong><span>Check the company's rate for that vehicle${company.rateType === 'per_parcel' ? ', or the parcels on those records' : ''}.</span></div>` : ''}
+        <div class="table-wrap" style="max-height:340px;overflow-y:auto;"><table class="data"><thead><tr>${view.head.map((h, i) => `<th class="${i >= view.numFrom ? 'num' : ''}">${esc(h)}</th>`).join('')}</tr></thead>
+          <tbody>${view.rows.map((r) => `<tr>${r.map((v, i) => `<td class="${i >= view.numFrom ? 'num' : ''}">${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+        <dl class="kv invoice-sum">
+          <dt>${delivery ? 'Driver pay' : 'Worker pay'}</dt><dd class="num">${fmtMoney(payTotal)}</dd>
+          <dt>Profit</dt><dd class="num ${total - payTotal < 0 ? 'txt-bad' : ''}">${fmtMoney(total - payTotal)}</dd>
+          ${totals0.hasGst ? `<dt>Subtotal</dt><dd class="num">${fmtMoney(totals0.subtotal)}</dd><dt>GST</dt><dd class="num">${fmtMoney(totals0.gst)}</dd>` : ''}
+          <dt><strong>Invoice total</strong></dt><dd class="num"><strong>${fmtMoney(totals0.total)}</strong></dd>
+        </dl>
+        <p class="helptext" style="text-align:right;">Pay and profit are only shown to you, not on the invoice.</p>
+        <div class="modal-actions">
+          <button class="btn" data-action="invoice-generate" data-company="${company.id}">Back</button>
+          <button class="btn btn-primary" data-action="invoice-commit">Create invoice</button>
+        </div>
+      `, { wide: true });
+      return;
+    }
     const head = delivery
       ? '<th>Date</th><th>Driver</th><th>Block</th><th>Vehicle</th><th class="num">Parcels</th><th class="num">Charge</th><th class="num">Driver pay</th>'
       : '<th>Date</th><th>Worker</th><th>Work</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Charge</th><th class="num">Worker pay</th>';
@@ -9163,17 +9234,17 @@
 
     // Line items: what the client is billed, never pay or profit
     const startY = Math.max(y + 16 + billLines.length * 5, y + facts.length * 6.5 + 6);
-    const items = (inv.lineItems || []).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
-    const numFrom = (inv.type || 'labour') === 'delivery' ? 4 : 3;
+    const table = invoiceTable(inv, false);
+    const numFrom = table.numFrom, lastCol = table.head.length - 1;
     doc.autoTable({
       startY,
       margin: { left: M, right: M },
-      head: [invoiceLineHead(inv)],
-      body: items.map((li) => invoiceLineCells(inv, li)),
+      head: [table.head],
+      body: table.rows,
       theme: 'plain',
       styles: { font: 'helvetica', fontSize: 9, textColor: INK, cellPadding: { top: 2.6, bottom: 2.6, left: 3, right: 3 }, lineColor: LINE, lineWidth: { bottom: 0.2 } },
       headStyles: { fillColor: TINT, textColor: MUTED, fontStyle: 'bold', fontSize: 8.5, lineWidth: { bottom: 0.4 }, lineColor: LINE },
-      columnStyles: Object.fromEntries([...Array(6).keys()].filter((i) => i >= numFrom).map((i) => [i, { halign: 'right' }]).concat([[5, { halign: 'right', fontStyle: 'bold' }]])),
+      columnStyles: Object.fromEntries([...Array(table.head.length).keys()].filter((i) => i >= numFrom).map((i) => [i, { halign: 'right' }]).concat([[lastCol, { halign: 'right', fontStyle: 'bold' }]])),
       didParseCell: (data) => { if (data.section === 'head' && data.column.index >= numFrom) data.cell.styles.halign = 'right'; },
     });
 
@@ -9219,6 +9290,26 @@
     toast('Invoice PDF downloaded.', 'ok');
   }
 
+  // What the client sees on the invoice: one line per day (layout 'daily', the
+  // default for new invoices) or every record. Older invoices have no layout and keep every record.
+  function invoiceTable(inv, isNew) {
+    const delivery = (inv.type || 'labour') === 'delivery';
+    const items = (inv.lineItems || []).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const layout = inv.layout || (isNew ? 'daily' : 'lines');
+    if (layout !== 'daily') return { head: invoiceLineHead(inv), rows: items.map((li) => invoiceLineCells(inv, li)), numFrom: delivery ? 4 : 3 };
+    const byDay = new Map();
+    for (const li of items) {
+      const d = byDay.get(li.date) || { n: 0, people: new Set(), vehicles: {}, parcels: 0, hours: 0, amount: 0 };
+      d.n++; d.amount += Number(li.amount) || 0;
+      if (delivery) { d.people.add(li.driverName); d.vehicles[li.vehicle || 'Car'] = (d.vehicles[li.vehicle || 'Car'] || 0) + 1; d.parcels += Number(li.parcels) || 0; }
+      else { d.people.add(li.labourName); d.hours += Number(li.hours) || 0; }
+      byDay.set(li.date, d);
+    }
+    const rows = [...byDay.entries()].map(([date, d]) => delivery
+      ? [pdfDate(date), Object.entries(d.vehicles).map(([v, n]) => `${n} ${v}`).join(', '), String(d.n), String(d.people.size), d.parcels ? String(d.parcels) : '', fmtMoney(Math.round(d.amount * 100) / 100)]
+      : [pdfDate(date), String(d.people.size), String(d.n), d.hours.toFixed(2), fmtMoney(Math.round(d.amount * 100) / 100)]);
+    return { head: delivery ? ['Date', 'Vehicles', 'Blocks', 'Drivers', 'Parcels', 'Amount'] : ['Date', 'Workers', 'Shifts', 'Hours', 'Amount'], rows, numFrom: delivery ? 2 : 1 };
+  }
   function invoiceLineCells(inv, li) {
     if ((inv.type || 'labour') === 'delivery') return [pdfDate(li.date), li.driverName || '', li.block || '', li.vehicle || '', li.parcels ? String(li.parcels) : '', fmtMoney(li.amount)];
     return [pdfDate(li.date), li.labourName || '', LABOUR_TYPE_LABEL[li.workType] || li.workType || '', (Number(li.hours) || 0).toFixed(2), fmtMoney(li.rate), fmtMoney(li.amount)];
@@ -9374,7 +9465,7 @@
       const ref = await claimInvoiceRef(issued);
       const invRef = await state.db.collection('invoices').add({
         invoiceRef: ref, type: draft.type, companyId: draft.companyId, companyName: draft.companyName,
-        periodFrom: draft.from, periodTo: draft.to, lineItems: draft.lineItems,
+        periodFrom: draft.from, periodTo: draft.to, lineItems: draft.lineItems, layout: draft.layout || 'daily',
         subtotal: draft.total, total: draft.total, payTotal: draft.payTotal || 0, status: 'Draft',
         issuedDate: issued, dueDate: due, termsDays: terms,
         createdBy: state.session ? state.session.name : '',
@@ -9583,7 +9674,7 @@
     },
     'invoice-preview': async (form) => {
       const fd = new FormData(form);
-      invoicePreviewModal(fd.get('companyId'), fd.get('from'), fd.get('to'));
+      invoicePreviewModal(fd.get('companyId'), fd.get('from'), fd.get('to'), fd.get('layout') === 'lines' ? 'lines' : 'daily');
     },
   });
 
@@ -10235,10 +10326,16 @@
   });
 
   Object.assign(ACTIONS, {
-    'ps-new': async () => { if (!psUi.list) await loadPaymentSheets(); openModal(psShareForm()); },
+    'ps-new': async () => {
+      if (!psUi.list) await loadPaymentSheets();
+      openModal(psShareForm());
+      const f = document.querySelector('#modal-root .ps-form');
+      if (f) { f.addEventListener('input', () => psUpdatePreview(f)); f.addEventListener('change', () => psUpdatePreview(f)); psUpdatePreview(f); }
+    },
     'ps-quick': (el) => {
       const f = el.closest('form'); f.querySelectorAll('[data-action=ps-quick]').forEach((b) => b.setAttribute('aria-pressed', b === el ? 'true' : 'false'));
       if (el.dataset.from) { f.querySelector('[name=from]').value = el.dataset.from; f.querySelector('[name=to]').value = el.dataset.to; } else f.querySelector('[name=from]').focus();
+      psUpdatePreview(f);
     },
     'ps-open': (el) => { psUi.open = el.dataset.id; psUi.sheet = null; psUi.tab = 'unpaid'; psUi.picked = new Set(); renderView(); window.scrollTo(0, 0); },
     'ps-back': () => { psUi.open = null; psUi.sheet = null; psUi.list = null; renderView(); },

@@ -993,3 +993,7 @@ td.cell-actions .btn { margin: 2px 0; }
 .ps-form .field-row { display: flex; gap: 12px; }
 .ps-form .field-row .field { flex: 1; }
 .ps-form > .field { margin-bottom: 16px; } .ps-form .field-row .field { margin-bottom: 0; }
+.ps-preview { margin: -4px 0 16px; padding: 10px 12px; border-radius: 6px; font-size: .9rem; }
+.ps-preview:empty { display: none; }
+.ps-preview.ok { background: var(--ok-tint); color: var(--ok-dark); }
+.ps-preview.warn { background: var(--amber-tint); color: var(--amber-ink); }

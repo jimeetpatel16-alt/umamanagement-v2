@@ -1,6 +1,7 @@
 // Driver self-registration, the onboarding application, document uploads and
 // the review / approval workflow. Every check is done here on the server.
 import type { AppEnv } from './env.js';
+import { sendEmail } from './email.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { Account, can, driverCompanyIds, safeAccount, subadminScope } from './access.js';
 import {
@@ -134,9 +135,13 @@ function validateProfile(section: string, data: any): { value?: Record<string, u
 export async function sendVerifyCode(env: AppEnv, staffId: string, profile: any) {
   const code = randomDigits(6);
   await env.store.put(VERIFY, staffId, { codeHash: sha256(code), attempts: 0 }, { expiresAt: Math.floor(env.clock().getTime() / 1000) + 30 * 60 });
-  await env.mail.send({
-    to: profile.email, subject: 'Your verification code for The Big Box Group',
-    text: `Hi ${String(profile.name || '').split(' ')[0]},\n\nYour verification code is ${code}. It works for 30 minutes.\n\nIf you didn't create an account, you can ignore this email.\n\nBig Box Group`,
+  await sendEmail(env, profile.email, 'Your verification code for The Big Box Group', {
+    preheader: `Your code is ${code}.`,
+    greeting: `Hi ${String(profile.name || '').split(' ')[0] || 'there'},`,
+    heading: 'Confirm your email',
+    intro: ['Thanks for registering to drive with The Big Box Group. Enter this code to confirm your email and carry on with your application.'],
+    code, codeNote: 'It works for 30 minutes.',
+    note: 'Didn\u2019t create an account? You can ignore this email.',
   });
 }
 

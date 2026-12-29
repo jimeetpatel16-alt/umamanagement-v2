@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { AppEnv } from './env.js';
 import { clientIp, currentAccount, fail, json, jsonBody, normEmail } from './auth.js';
 import { RateLimiter } from './security/policy.js';
+import { sendEmail } from './email.js';
 
 export const ENQUIRIES = 'enquiries';
 const DEFAULT_TO = 'info@umamanagement.com.au';
@@ -84,11 +85,29 @@ export async function publicRoutes(request: Request, env: AppEnv, path: string, 
     const to = normEmail(cfg.enquiryEmail) || DEFAULT_TO;
     const lines = form.fields.filter((f) => data[f.key]).map((f) => `${f.label}: ${data[f.key]}`);
     const who = kind === 'job' ? `${data.firstName} ${data.lastName}` : kind === 'hire' ? data.name : data.email;
-    const emailed = await env.mail.send({
-      to,
-      subject: `${form.title}: ${who}${kind === 'hire' ? ` (${data.service})` : ''}`,
-      text: `New ${form.title.toLowerCase()} from the website.\n\n${lines.join('\n')}\n\nSent ${new Date(at).toLocaleString('en-AU', { timeZone: 'Australia/Sydney' })}.`,
-    }).catch(() => false);
+    const base = env.config.publicUrl || new URL(request.url).origin;
+    const when = new Date(at).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', dateStyle: 'medium', timeStyle: 'short' });
+    const emailed = await sendEmail(env, to, `${form.title}: ${who}${kind === 'hire' ? ` (${data.service})` : ''}`, {
+      preheader: lines.slice(0, 3).join(', '),
+      heading: kind === 'hire' ? 'New hire request' : kind === 'job' ? 'New job application' : 'New newsletter sign-up',
+      intro: [`Sent from the website on ${when}.${data.email ? ' Reply to this email to answer them directly.' : ''}`],
+      rows: form.fields.map((f) => [f.label, data[f.key]] as [string, string]),
+      button: { label: 'Open website enquiries', url: `${base}/#enquiries` },
+    }, { replyTo: data.email }).catch(() => false);
+    // Let the person know we got it.
+    if (data.email && kind !== 'newsletter') {
+      const first = (kind === 'job' ? data.firstName : String(data.name || '').split(' ')[0]) || 'there';
+      await sendEmail(env, data.email, kind === 'hire' ? 'We\u2019ve got your request' : 'Thanks for registering for work', {
+        greeting: `Hi ${first},`,
+        heading: kind === 'hire' ? 'Thanks, we\u2019ve got your request' : 'Thanks for registering',
+        intro: kind === 'hire'
+          ? [`We\u2019ve received your request for ${data.service.toLowerCase()} in ${data.location}. Our team will call or email you shortly to confirm the details.`]
+          : ['We\u2019ve received your details. When a role comes up that suits you, our team will be in touch.'],
+        after: ['Need us sooner? Call 0401 106 029 or reply to this email.'],
+      }, { replyTo: to }).catch(() => false);
+    } else if (data.email && kind === 'newsletter') {
+      await sendEmail(env, data.email, 'You\u2019re subscribed', { heading: 'You\u2019re on the list', intro: ['Thanks for subscribing to The Big Box Group newsletter. We\u2019ll keep it short and useful.'] }).catch(() => false);
+    }
     await env.store.put(ENQUIRIES, id, { kind, title: form.title, fields: data, at, emailed: !!emailed, read: false }, { createdAt: at });
     return json({ ok: true }, 201);
   }

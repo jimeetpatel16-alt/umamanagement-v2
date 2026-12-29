@@ -5,6 +5,7 @@
 // so it is always up to date. The payments team marks lines Paid on the sheet,
 // which marks the record or labour log itself as paid.
 import { randomUUID } from 'node:crypto';
+import { sendEmail } from './email.js';
 import type { AppEnv } from './env.js';
 import { Account, recordInScope, subadminScope } from './access.js';
 import { currentAccount, fail, json, jsonBody, clientIp } from './auth.js';
@@ -14,6 +15,8 @@ export const SHEETS = 'paymentSheets';
 const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
 const isDate = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
 const round = (n: number) => Math.round(n * 100) / 100;
+/** A record's key within its day: its id, or its position for older records saved without one. */
+const recKey = (r: any, i: number) => (r?.id != null && r.id !== '' ? String(r.id) : `#${i}`);
 
 type Line = { id: string; kind: 'delivery' | 'labour'; date: string; name: string; detail: string; qty: number | null; amount: number; paid: boolean; paidAt?: string; paidBy?: string; status?: string };
 
@@ -37,17 +40,20 @@ async function sheetLines(env: AppEnv, sheet: any): Promise<{ lines: Line[]; com
   if (company.type === 'labour') {
     for (const g of await env.store.list('labourLogs')) {
       const d = g.data || {};
-      if (String(d.companyId) !== String(sheet.companyId) || d.status !== 'Approved' || !(d.date >= sheet.from && d.date <= sheet.to)) continue;
+      const sameCompany = String(d.companyId || '') === String(sheet.companyId) || (!d.companyId && norm(d.companyName) === norm(company.name));
+      if (!sameCompany || d.status !== 'Approved' || !(d.date >= sheet.from && d.date <= sheet.to)) continue;
       lines.push({ id: `labour:${g.id}`, kind: 'labour', date: d.date, name: String(d.labourName || ''), detail: [d.workType, d.category].filter(Boolean).join(', '),
         qty: Number(d.hours) || 0, amount: round(Number(d.payAmount) || 0), paid: !!d.paid, paidAt: d.paidAt, paidBy: d.paidBy });
     }
   } else {
     for (const day of await env.store.list('days')) {
-      if (!(day.id >= sheet.from && day.id <= sheet.to)) continue;
-      for (const r of day.data?.records || []) {
+      // The app keys each day by its date; older data may only have the date inside.
+      const date = String(day.data?.date || day.id).slice(0, 10);
+      if (!(date >= sheet.from && date <= sheet.to)) continue;
+      for (const [i, r] of (day.data?.records || []).entries()) {
         if (!recordInScope(r, scope) || r.status === 'Cancelled') continue;
         const pay = (Number(r.baseRate) || 0) + (Number(r.bonus) || 0) + (Number(r.adjustment) || 0);
-        lines.push({ id: `delivery:${day.id}:${r.id}`, kind: 'delivery', date: day.id, name: String(r.driverName || ''), detail: [r.block, r.vehicle].filter(Boolean).join(', '),
+        lines.push({ id: `delivery:${day.id}:${recKey(r, i)}`, kind: 'delivery', date, name: String(r.driverName || ''), detail: [r.block, r.vehicle].filter(Boolean).join(', '),
           qty: r.parcels != null ? Number(r.parcels) || 0 : null, amount: round(pay), paid: r.status === 'Paid', paidAt: r.paidAt, paidBy: r.paidBy, status: r.status || 'Pending' });
       }
     }
@@ -104,7 +110,16 @@ export async function paymentRoutes(request: Request, env: AppEnv, path: string,
     await logActivity(env, account, { action: 'create', entity: SHEETS, entityId: id, summary: `${account.name} shared the payment sheet "${title}" with ${shared.map((p) => p.name).join(', ')}`, companyIds: [companyId], ip });
     for (const p of shared) {
       if (!p.email) continue;
-      await env.mail.send({ to: p.email, subject: `Payment sheet shared: ${title}`, text: `Hi ${p.name.split(' ')[0] || 'there'},\n\n${account.name} shared a payment sheet with you: ${title}.\n\nSign in to The Big Box Group and open Payment sheets to see it, download the Excel and mark lines paid.\n\nThe Big Box Group` }).catch(() => false);
+      const base = env.config.publicUrl || new URL(request.url).origin;
+      await sendEmail(env, p.email, `Payment sheet shared: ${title}`, {
+        preheader: `${company.name}, ${from} to ${to}`,
+        greeting: `Hi ${p.name.split(' ')[0] || 'there'},`,
+        heading: 'A payment sheet is ready for you',
+        intro: [`${account.name} shared a payment sheet with you.`],
+        rows: [['Sheet', title], ['Company', String(company.name)], ['Dates', `${from} to ${to}`], ['Shared by', account.name], ['Note', sheet.note]],
+        button: { label: 'Open payment sheets', url: `${base}/#payment-sheets` },
+        after: ['Sign in to see every line, download the Excel and mark lines paid as you pay them.'],
+      }).catch(() => false);
     }
     return json({ id }, 201);
   }
@@ -142,7 +157,8 @@ export async function paymentRoutes(request: Request, env: AppEnv, path: string,
         const g = await env.store.get('labourLogs', logId);
         if (g) await env.store.put('labourLogs', logId, { ...g.data, paid, paidAt: paid ? at : null, paidBy: paid ? account.name : null, updatedAt: at });
       } else {
-        const [, day, recId] = l.id.split(':');
+        const rest = l.id.slice('delivery:'.length); const cut = rest.indexOf(':');
+        const day = rest.slice(0, cut), recId = rest.slice(cut + 1);
         if (!byDay.has(day)) byDay.set(day, new Set());
         byDay.get(day)!.add(recId);
       }
@@ -150,7 +166,7 @@ export async function paymentRoutes(request: Request, env: AppEnv, path: string,
     for (const [day, recIds] of byDay) {
       const d = await env.store.get('days', day);
       if (!d) continue;
-      const records = (d.data?.records || []).map((r: any) => recIds.has(String(r.id))
+      const records = (d.data?.records || []).map((r: any, i: number) => recIds.has(recKey(r, i))
         ? { ...r, status: paid ? 'Paid' : 'Approved', paidAt: paid ? at : null, paidBy: paid ? account.name : null }
         : r);
       await env.store.put('days', day, { ...d.data, records, updatedAt: at });

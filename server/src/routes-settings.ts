@@ -1,6 +1,7 @@
 // Settings → Driver documents, Notifications and Security (Main Admins only).
 // Values are checked here and saved inside settings/config.
 import type { AppEnv } from './env.js';
+import { sendEmail } from './email.js';
 import { currentAccount, fail, json, jsonBody, securitySettings } from './auth.js';
 import { complianceSettings } from './compliance.js';
 import { EVENT_TYPES } from './notify.js';
@@ -96,7 +97,11 @@ async function testEmail(request: Request, env: AppEnv) {
   const to = String(profile.email || '').trim();
   if (!to) return fail('Add your email address on your login first (Users and access), then try again.', 400);
   if (!env.mail.enabled) return fail('Email isn\u2019t set up yet. Add RESEND_API_KEY in Cloudflare (Settings > Variables and secrets).', 400);
-  const ok = await env.mail.send({ to, subject: 'Test email from The Big Box Group', text: `This is a test from The Big Box Group. If you're reading it, emails are working.\n\nSent from ${env.mail.from} through ${env.mail.provider === 'resend' ? 'Resend' : 'SendGrid'}.` });
+  const ok = await sendEmail(env, to, 'Test email from The Big Box Group', {
+    heading: 'Emails are working',
+    intro: ['This is a test from The Big Box Group. If you can read it, sign-in codes, invites and notifications will reach people too.'],
+    rows: [['Sent from', env.mail.from], ['Sent through', env.mail.provider === 'resend' ? 'Resend' : 'SendGrid']],
+  });
   if (!ok) return fail(env.mail.provider === 'resend' ? 'Resend refused the email. Check the API key, and that the sending domain is verified in Resend.' : 'The email could not be sent. Check the email settings.', 502);
   return json({ ok: true, to });
 }

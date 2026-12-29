@@ -2,6 +2,7 @@
 // (Amazon SNS). Who gets what is decided here; each person can turn email/SMS
 // off per type on their My Account page, and Main Admins set the defaults.
 import type { AppEnv } from './env.js';
+import { sendEmail } from './email.js';
 import { safeAccount, Account, can } from './access.js';
 import { randomUUID } from 'node:crypto';
 
@@ -99,10 +100,13 @@ export async function notify(env: AppEnv, recipients: Recipient[], n: Notice) {
     const email = String(r.profile?.email || '').trim();
     if (email && wants('email', n.type, prefs, global)) {
       const link = n.link ? `${base}/#${n.link}` : base;
-      await env.mail.send({
-        to: email,
-        subject: n.title,
-        text: `Hi ${String(r.profile?.name || '').split(' ')[0] || 'there'},\n\n${n.body}\n\n${link ? `Open The Big Box Group: ${link}\n\n` : ''}You can change which emails you get on your My Account page.\nThe Big Box Group`,
+      await sendEmail(env, email, n.title, {
+        preheader: n.body,
+        greeting: `Hi ${String(r.profile?.name || '').split(' ')[0] || 'there'},`,
+        heading: n.title,
+        intro: [n.body],
+        ...(link ? { button: { label: 'Open The Big Box Group', url: link } } : {}),
+        note: 'You can choose which emails you get on your My account page.',
       }).catch((e) => console.warn('email failed', String(e)));
     }
     const mobile = String(r.profile?.mobile || '').trim();

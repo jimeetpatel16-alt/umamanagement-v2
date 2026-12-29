@@ -7,6 +7,7 @@
 // An account with no email address is asked for one at sign-in, and the code
 // sent to it confirms the address.
 import type { AppEnv } from './env.js';
+import { sendEmail } from './email.js';
 import { Account, ELEVATED_ROLES, isElevated, safeAccount, staffPages, SUBADMIN_PERMISSIONS, ADMIN_PERMISSIONS } from './access.js';
 import { decrypt, encrypt, hashPassword, hashPin, randomDigits, randomToken, sha256, verifyPassword, verifyPin } from './security/crypto.js';
 import { newTotpSecret, otpauthUrl, verifyTotp } from './security/totp.js';
@@ -273,10 +274,13 @@ async function emailCode(env: AppEnv, token: string, email: string, name: string
   }
   const code = randomDigits(6);
   const business = String(((await env.store.get('settings', 'config'))?.data || {}).businessName || 'The Big Box Group');
-  const ok = await env.mail.send({
-    to: email,
-    subject: `${code} is your sign-in code for ${business}`,
-    text: `Hi ${name.split(' ')[0] || 'there'},\n\nYour sign-in code is ${code}. It works for 10 minutes.\n\nIf you didn't just try to sign in, someone may know your password or PIN. Change it, or tell your administrator.\n\n${business}`,
+  const ok = await sendEmail(env, email, `${code} is your sign-in code for ${business}`, {
+    preheader: `Your code is ${code}. It works for 10 minutes.`,
+    greeting: `Hi ${name.split(' ')[0] || 'there'},`,
+    heading: 'Your sign-in code',
+    intro: ['Enter this code to finish signing in.'],
+    code, codeNote: 'It works for 10 minutes. Never share it with anyone.',
+    note: 'Didn\u2019t just try to sign in? Someone may know your password or PIN. Change it, or tell your administrator.',
   });
   if (!ok) return { ok: false, response: fail('We couldn\u2019t email your code just now. Try again in a minute.', 502) };
   const expiresAt = Math.floor(now / 1000) + Math.max(CODE_TTL, 60);
@@ -602,9 +606,13 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
       if (!email) continue;
       const code = randomDigits(6);
       await env.store.put(RESETS, c.id, { codeHash: sha256(code), attempts: 0 }, { expiresAt: Math.floor(env.clock().getTime() / 1000) + 15 * 60 });
-      await env.mail.send({
-        to: email, subject: 'Your password reset code for The Big Box Group',
-        text: `Hi ${profile.name},\n\nYour password reset code is ${code}. It works for 15 minutes.\n\nIf you didn't ask for this, you can ignore this email — your password hasn't changed.\n\nThe Big Box Group`,
+      await sendEmail(env, email, 'Your password reset code for The Big Box Group', {
+        preheader: `Your reset code is ${code}.`,
+        greeting: `Hi ${String(profile.name || '').split(' ')[0] || 'there'},`,
+        heading: 'Reset your password',
+        intro: ['Enter this code on the sign-in page to choose a new password.'],
+        code, codeNote: 'It works for 15 minutes.',
+        note: 'Didn\u2019t ask for this? You can ignore this email. Your password hasn\u2019t changed.',
       });
       await logActivity(env, { id: c.id, name: profile.name, role: profile.role }, { action: 'password_reset_requested', entity: 'auth', entityId: c.id, summary: `Password reset code sent to ${profile.name}`, companyIds: profile.companyIds || [], ip: clientIp(request) });
     }
@@ -700,9 +708,13 @@ export async function userAdminRoutes(request: Request, env: AppEnv, path: strin
     const link = `${env.config.publicUrl || new URL(request.url).origin}/#setup=${encodeURIComponent(token)}`;
     let emailed = false;
     if (target.email) {
-      emailed = await env.mail.send({
-        to: target.email, subject: 'Set up your login for The Big Box Group',
-        text: `Hi ${target.name},\n\n${account.name} has set up a login for you at The Big Box Group (${roleLabel(target.role)}).\n\nOpen this link within 3 days to choose your password${isElevated(target) ? ' and turn on two-factor authentication' : ''}:\n${link}\n\nThe Big Box Group`,
+      emailed = await sendEmail(env, target.email, 'Set up your login for The Big Box Group', {
+        preheader: `${account.name} has set up a login for you.`,
+        greeting: `Hi ${String(target.name || '').split(' ')[0] || 'there'},`,
+        heading: 'Your login is ready to set up',
+        intro: [`${account.name} has set up a ${roleLabel(target.kind || target.role)} login for you at The Big Box Group.`, 'Choose your password to get started. After that, each time you sign in we\u2019ll email you a 6-digit code.'],
+        button: { label: 'Set up my login', url: link },
+        note: 'This link works for 3 days. If you weren\u2019t expecting it, you can ignore this email.',
       }) && env.mail.enabled;
     }
     await logActivity(env, account, { action: 'invite_sent', entity: 'staff', entityId: targetId, summary: `${account.name} ${emailed ? 'emailed' : 'created'} a setup link for ${target.name}`, companyIds: target.companyIds, ip: clientIp(request) });
