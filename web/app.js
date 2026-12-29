@@ -102,7 +102,7 @@
   };
 
   const SESSION_KEY = 'driverpay_session';
-  const VALID_ROLES = new Set(['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour']);
+  const VALID_ROLES = new Set(['admin', 'subadmin', 'manager', 'staff', 'payments', 'driver', 'labour']);
 
   // What the app remembers about the signed-in person (from the server's /api/auth/me).
   function sessionFromStaff(staffMember) {
@@ -121,16 +121,35 @@
       subcontractorName: staffMember.subcontractorName || '',
       mfaEnabled: !!staffMember.mfaEnabled,
       mfaMethod: staffMember.mfaMethod || 'email',
+      kind: staffMember.kind || staffMember.role || '',
       recoveryCodesLeft: Number(staffMember.recoveryCodesLeft) || 0,
       hasPassword: !!staffMember.hasPassword,
       idleMinutes: Number(staffMember.idleMinutes) || 0,
     };
   }
   // Sub-Admin and Main Admin permission check (server enforces the same).
+  // Sub-contractors can look but not change anything. The server enforces this;
+  // the app also hides the buttons so they aren't offered.
+  function isViewOnly() { return !!(state.session && state.session.kind === 'subcontractor'); }
+  const VIEW_ONLY_BLOCKED = /^(assignment-(add|remove)|block-(add|edit|deactivate)|bulk-|company-(add|edit|edit-contact|deactivate|reactivate|manage-rates|registration-link|use-my-location)|doc-(approve|reject|delete)|driver-(add|edit|deactivate|reactivate|delete-account|grant-login|sub-approve|sub-reject)|drv-action|rec-(bulk-|del|dup|edit|select)|route-(stop|reorder|replan|reverse|archive|draft|photo-(start|use|remove|drop|retry)|ai-fix|pin|unmatched|pkg)|pin-|pod-|staff-|entry-|invoice-|labour-|shift-|rate-card-|onb-)/;
+  const VIEW_ONLY_CHANGES = /^(rec-status|doc-file|bulk-|entry-|route-(add|photo|file|start|finish)|driver-screenshot|driver-finish|edit-modal|company-(rate|type)|shift-(labour|recalc)|rate-card-company-change|ai-fix)/;
+  function hideViewOnlyButtons(root) {
+    if (!isViewOnly() || !root) return;
+    root.querySelectorAll('[data-action]').forEach((b) => {
+      if (VIEW_ONLY_BLOCKED.test(b.dataset.action)) b.hidden = true;
+      else if (b.dataset.action === 'nav' && b.dataset.route && !b.closest('#sidebar, #mobilenav') && !roleAllowed(b.dataset.route.split('/')[0], state.session.role)) b.hidden = true;
+    });
+    root.querySelectorAll('[data-onchange]').forEach((el) => { if (VIEW_ONLY_CHANGES.test(el.dataset.onchange)) el.disabled = true; });
+  }
   function hasPerm(p) {
     const s = state.session;
     if (!s) return false;
-    if (s.role === 'subadmin' || s.role === 'admin') return Array.isArray(s.permissions) ? s.permissions.includes(p) : s.role === 'admin';
+    if (s.role === 'subadmin' || s.role === 'admin') {
+      if (!Array.isArray(s.permissions)) return s.role === 'admin';
+      // Seeing records only needs the view permission; managing them includes seeing them.
+      if (p === 'records.view') return s.permissions.includes('records.view') || s.permissions.includes('records.manage');
+      return s.permissions.includes(p);
+    }
     return false;
   }
 
@@ -452,6 +471,7 @@
     opts = opts || {};
     const root = document.getElementById('modal-root');
     root.innerHTML = `<div class="modal-backdrop" data-action="modal-backdrop"><div class="modal ${opts.wide ? 'wide' : ''}" role="dialog" aria-modal="true">${innerHtml}</div></div>`;
+    hideViewOnlyButtons(root);
   }
   function confirmDialog(message, opts) {
     opts = opts || {};
@@ -481,21 +501,22 @@
   const NAV = [
     { id: 'dashboard', group: 'Day to day', label: 'Dashboard', roles: ['admin', 'manager', 'staff', 'subadmin'] },
     { id: 'entry', group: 'Day to day', label: 'Daily entry', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
-    { id: 'records', group: 'Day to day', label: 'Records', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
+    { id: 'records', group: 'Day to day', label: 'Records', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.view' },
     { id: 'routes', group: 'Day to day', label: 'Routes', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'export', group: 'Day to day', label: 'Excel export', roles: ['admin', 'manager', 'staff'] },
     { id: 'drivers', group: 'Drivers', label: 'Drivers', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'applications', group: 'Drivers', label: 'Onboarding', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'documents', group: 'Drivers', label: 'Documents', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'driver-review', group: 'Drivers', label: 'Driver', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view', hidden: true },
-    { id: 'driver-submissions', group: 'Drivers', label: 'Submissions', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'driver-submissions', group: 'Drivers', label: 'Submissions', roles: ['admin', 'manager', 'subadmin'], perm: 'records.view' },
     { id: 'delivery-blocks', group: 'Drivers', label: 'Blocks', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
     { id: 'labour', group: 'Labour', label: 'Labour', roles: ['admin', 'manager'] },
     { id: 'labour-shifts', group: 'Labour', label: 'Shifts', roles: ['admin', 'manager'] },
     { id: 'labour-logs', group: 'Labour', label: 'Labour logs', roles: ['admin', 'manager'] },
     { id: 'rate-cards', group: 'Money', label: 'Rate cards', roles: ['admin', 'manager'] },
-    { id: 'summary', group: 'Money', label: 'Driver summary', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
+    { id: 'summary', group: 'Money', label: 'Driver summary', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.view' },
     { id: 'invoices', group: 'Money', label: 'Invoices', roles: ['admin', 'manager'] },
+    { id: 'payment-sheets', group: 'Money', label: 'Payment sheets', roles: ['admin', 'subadmin', 'payments'] },
     { id: 'companies', group: 'Admin', label: 'Companies', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'activity', group: 'Admin', label: 'Activity log', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'enquiries', group: 'Admin', label: 'Website enquiries', roles: ['admin'] },
@@ -542,6 +563,7 @@
     const nav = NAV.find((n) => n.id === route);
     if (!nav || !nav.roles) return true;
     if (route === 'account') return !!role;
+    if (route === 'payment-sheets' && isViewOnly()) return false;
     if (role === 'driver' && !driverCanWork() && route !== 'onboarding') return false;
     if (role === 'staff') return staffPageList(state.session && state.session.pages).includes(route);
     if (!nav.roles.includes(role)) return false;
@@ -587,7 +609,7 @@
           <span class="avatar">${esc((state.session && state.session.name || '?').slice(0, 2).toUpperCase())}</span>
           <span class="who">
             <span class="name">${esc(state.session ? state.session.name : '')}</span>
-            <span class="role">${esc(state.session ? roleLabel(state.session.role) + (state.session.subcontractorName ? ', ' + state.session.subcontractorName : '') : '')}</span>
+            <span class="role">${esc(state.session ? roleLabel(state.session.kind || state.session.role) + (state.session.subcontractorName ? ', ' + state.session.subcontractorName : '') : '')}</span>
           </span>
         </button>
         <button data-action="switch-user">Sign out</button>
@@ -1290,7 +1312,7 @@
         <div class="field" style="margin-bottom:12px;"><label class="field-label">Default vehicle</label><select name="vehicleType">${vehicleOptions(isEdit ? driver.vehicleType : 'Car')}</select></div>
         <div class="field"><label class="field-label">Companies this driver works for</label>
           ${deliveryCompanies.length ? `<div class="check-grid">${deliveryCompanies.map((c) => `<label class="check-row"><input type="checkbox" name="companyIds" value="${esc(c.id)}" ${chosen.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>` : '<p class="helptext">No delivery companies yet.</p>'}
-          <p class="helptext">Sub-Admins of these companies can see and manage this driver.</p></div>
+          <p class="helptext">Admins of these companies can see and manage this driver.</p></div>
         <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px;">
           <button type="button" class="btn" data-action="modal-close">Cancel</button>
           <button type="submit" class="btn btn-primary">${isEdit ? 'Save changes' : 'Add driver'}</button>
@@ -1950,7 +1972,7 @@
       ${platformSettingsCards()}
       <div class="card" style="margin-bottom:18px;">
         <h3 style="margin-bottom:6px;">Users &amp; access</h3>
-        <p class="helptext" style="margin-bottom:12px;">Main Admins, Sub-Admins, Managers and Staff are managed on the Users and access page. Driver and Labour app logins are set up on the Drivers and Labour pages.</p>
+        <p class="helptext" style="margin-bottom:12px;">Main Admins, Admins, Managers and Staff are managed on the Users and access page. Driver and Labour app logins are set up on the Drivers and Labour pages.</p>
         <button class="btn" data-action="nav" data-route="users">Open Users and access</button>
       </div>
     `;
@@ -1966,7 +1988,7 @@
   const gateUi = { stage: 'login', identifier: '', secret: '', ticket: '', needs: [], choose: [], via: '', codeEmail: '', newEmail: false, hasRecovery: false, recovery: [], pendingUser: null, name: '', message: '', error: '', busy: false, useRecovery: false, emailEnabled: false };
   let switchingUser = false;
   let gateSubmitting = false;
-  const ROLE_LABELS = { admin: 'Main Admin', manager: 'Manager', staff: 'Staff', subadmin: 'Sub-Admin', driver: 'Driver', labour: 'Labour' };
+  const ROLE_LABELS = { admin: 'Main Admin', subadmin: 'Admin', subcontractor: 'Sub-contractor', manager: 'Manager', staff: 'Staff', payments: 'Payments', driver: 'Driver', labour: 'Labour' };
   const roleLabel = (r) => ROLE_LABELS[String(r || '').toLowerCase()] || String(r || '');
 
   function gateReset(stage, extra) {
@@ -2853,7 +2875,7 @@
     'settings.manage': 'Change business settings',
     'finance.view': 'See bank details, invoices and pay rates',
   };
-  const ELEVATED = ['admin', 'subadmin', 'manager', 'staff'];
+  const ELEVATED = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments'];
 
   async function loadUsers(force) {
     if (usersUi.loading || (usersUi.loaded && !force)) return;
@@ -2870,6 +2892,8 @@
     if (isNaN(d)) return '—';
     return d.toLocaleString('en-AU', { day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric', hour: 'numeric', minute: '2-digit' });
   }
+  const ROLE_ORDER = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'driver', 'labour'];
+  function roleRank(r) { const i = ROLE_ORDER.indexOf(r); return i < 0 ? 99 : i; }
   function roleBadge(role) { return `<span class="role-badge role-${esc(role)}">${esc(roleLabel(role))}</span>`; }
   function companyNames(ids) {
     const names = (ids || []).map((id) => (state.companies.find((c) => c.id === id) || {}).name).filter(Boolean);
@@ -2880,12 +2904,12 @@
     if (!usersUi.loaded) { loadUsers(); return `<div class="view-header"><div><h1>Users and access</h1></div></div><div class="card"><p class="helptext">Loading users…</p></div>`; }
     const counts = {};
     usersUi.users.forEach((u) => { counts[u.role] = (counts[u.role] || 0) + 1; });
-    const tabs = [['all', 'All'], ['admin', 'Main Admins'], ['subadmin', 'Sub-Admins'], ['manager', 'Managers'], ['staff', 'Staff'], ['driver', 'Drivers'], ['labour', 'Labour']];
+    const tabs = [['all', 'All'], ['admin', 'Main Admins'], ['subadmin', 'Admins'], ['subcontractor', 'Sub-contractors'], ['manager', 'Managers'], ['staff', 'Staff'], ['payments', 'Payments'], ['driver', 'Drivers'], ['labour', 'Labour']];
     const q = usersUi.q.trim().toLowerCase();
     const rows = usersUi.users
       .filter((u) => usersUi.tab === 'all' || u.role === usersUi.tab)
       .filter((u) => !q || `${u.name} ${u.email || ''} ${u.username || ''} ${u.mobile || ''} ${u.subcontractorName || ''}`.toLowerCase().includes(q))
-      .sort((a, b) => ELEVATED.indexOf(a.role) - ELEVATED.indexOf(b.role) || String(a.name).localeCompare(String(b.name)));
+      .sort((a, b) => roleRank(a.role) - roleRank(b.role) || String(a.name).localeCompare(String(b.name)));
     const sec = (u) => {
       const s = u.security || {};
       const bits = [];
@@ -2895,6 +2919,8 @@
       return bits.join(' ');
     };
     const access = (u) => {
+      if (u.role === 'subcontractor') return `${u.subcontractorName ? `<strong>${esc(u.subcontractorName)}</strong><br>` : ''}${companyNames(u.companyIds)}<br><span class="muted">View only</span>`;
+      if (u.role === 'payments') return 'Payment sheets shared with them';
       if (u.role === 'subadmin') return `${u.subcontractorName ? `<strong>${esc(u.subcontractorName)}</strong><br>` : ''}${companyNames(u.companyIds)}`;
       if (u.role === 'staff') return esc(staffPageList(u.pages).map((id) => (NAV.find((n) => n.id === id) || {}).label || id).join(', ') || 'No pages');
       if (u.role === 'admin') { const p = Array.isArray(u.adminPermissions) ? u.adminPermissions : Object.keys(ADMIN_PERMS); return p.length === Object.keys(ADMIN_PERMS).length ? 'Full access' : esc(p.map((k) => ADMIN_PERMS[k]).join('; ')); }
@@ -2920,7 +2946,7 @@
       <div class="tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" class="tab ${usersUi.tab === id ? 'active' : ''}" data-action="users-tab" data-tab="${id}">${label}${id === 'all' ? '' : ` <span class="tab-count">${counts[id] || 0}</span>`}</button>`).join('')}</div>
       <div class="toolbar"><input type="search" class="search" placeholder="Search name, email, username or mobile" value="${esc(usersUi.q)}" data-onchange="users-search" aria-label="Search users"></div>
       <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Role</th><th>Access</th><th>Sign-in</th><th>Last sign-in</th><th>Status</th><th></th></tr></thead><tbody>${body}</tbody></table></div>
-      <p class="helptext" style="margin-top:12px;">Main Admins, Sub-Admins, Managers and Staff sign in with a password and an authenticator-app code. Drivers and Labour use the app logins set up on the Drivers and Labour pages.</p>`;
+      <p class="helptext" style="margin-top:12px;">Main Admins, Admins, Sub-contractors, Managers, Staff and Payments sign in with a password and a 6-digit code. Drivers and Labour use the app logins set up on the Drivers and Labour pages.</p>`;
   }
 
   function userForm(u) {
@@ -2942,15 +2968,16 @@
         </div>
         ${portal ? `<input type="hidden" name="role" value="${role}"><p class="helptext">${roleLabel(role)} logins are linked to their ${role === 'driver' ? 'driver' : 'labour'} record. Change their access on the ${role === 'driver' ? 'Drivers' : 'Labour'} page.</p>` : `
         <div class="field"><label class="field-label">Role</label>
-          ${choiceGroup('role', ['admin', 'subadmin', 'manager', 'staff'], role, ['Main Admin', 'Sub-Admin', 'Manager', 'Staff'])}
+          ${choiceGroup('role', ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments'], role, ['Main Admin', 'Admin', 'Sub-contractor', 'Manager', 'Staff', 'Payments'])}
         </div>
-        <div class="role-panel" data-role-panel="subadmin" ${role === 'subadmin' ? '' : 'hidden'}>
-          <div class="field"><label class="field-label">Subcontractor business name</label><input name="subcontractorName" value="${esc(u.subcontractorName || '')}" placeholder="e.g. BrownBox Logistics"></div>
-          <div class="field"><label class="field-label">Companies this Sub-Admin manages</label>
+        <div class="role-panel" data-role-panel="subadmin subcontractor" ${role === 'subadmin' || role === 'subcontractor' ? '' : 'hidden'}>
+          <div class="field"><label class="field-label">Business name</label><input name="subcontractorName" value="${esc(u.subcontractorName || '')}" placeholder="e.g. BrownBox Logistics"></div>
+          <div class="field"><label class="field-label">Companies they work for</label>
             ${companies.length ? `<div class="check-grid">${companies.map((c) => `<label class="check-row"><input type="checkbox" name="companyIds" value="${esc(c.id)}" ${(u.companyIds || []).includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>` : '<p class="helptext">Add companies first (Companies page).</p>'}
             <p class="helptext">They will only ever see these companies and their drivers, documents and records. This is enforced by the server.</p></div>
-          <div class="field"><label class="field-label">What they can do</label>
+          <div class="field" data-role-panel="subadmin" ${role === 'subadmin' ? '' : 'hidden'}><label class="field-label">What they can do</label>
             <div class="check-list">${Object.entries(SUBADMIN_PERMS).map(([k, label]) => `<label class="check-row"><input type="checkbox" name="permissions" value="${k}" ${perms.includes(k) ? 'checked' : ''}> ${esc(label)}</label>`).join('')}</div></div>
+          <p class="helptext" data-role-panel="subcontractor" ${role === 'subcontractor' ? '' : 'hidden'}>A Sub-contractor can look at these companies' drivers, documents, daily records and driver pay. They can't change anything, and never see what you charge.</p>
         </div>
         <div class="role-panel" data-role-panel="admin" ${role === 'admin' ? '' : 'hidden'}>
           <div class="field"><label class="field-label">Main Admin permissions</label>
@@ -2961,7 +2988,8 @@
           <div class="field"><label class="field-label">Pages this Staff login can use</label>
             <div class="check-grid">${STAFF_PAGES.map((id) => { const n = NAV.find((x) => x.id === id); return `<label class="check-row"><input type="checkbox" name="pages" value="${id}" ${pages.includes(id) ? 'checked' : ''}> ${esc(n ? n.label : id)}</label>`; }).join('')}</div></div>
         </div>
-        <div class="role-panel" data-role-panel="manager" ${role === 'manager' ? '' : 'hidden'}><p class="helptext">Managers can see and manage all companies, drivers and records, but not logins, settings or the change history.</p></div>`}
+        <div class="role-panel" data-role-panel="manager" ${role === 'manager' ? '' : 'hidden'}><p class="helptext">Managers can see and manage all companies, drivers and records, but not logins, settings or the change history.</p></div>
+        <div class="role-panel" data-role-panel="payments" ${role === 'payments' ? '' : 'hidden'}><p class="helptext">The payments team only sees the payment sheets a Main Admin or Admin shares with them. They can download each one as Excel and mark lines paid. Nothing else in the app is visible to them.</p></div>`}
         ${isNew ? '<p class="helptext">After saving you\u2019ll get a secure setup link. The person opens it to choose a password; after that a sign-in code is emailed to them each time.</p>' : ''}
         <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">${isNew ? 'Create user' : 'Save changes'}</button></div>
       </form>`;
@@ -3019,6 +3047,161 @@
     finally { activityUi.loading = false; }
     if (state.route === 'activity') renderView();
   }
+
+  // Payment sheets: a Main Admin or Admin shares one company's pay for a date
+  // range with the payments team, who download it as Excel and mark lines paid.
+  // The server works out the lines (routes-payments.ts), so they're always current.
+  const psUi = { list: null, canShare: false, people: [], loading: false, open: null, sheet: null, tab: 'unpaid', picked: new Set() };
+  async function psFetch(path, body) {
+    const r = await fetch(path, body === undefined ? { credentials: 'same-origin', cache: 'no-store' }
+      : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-requested-with': 'uma' }, body: JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'That did not work. Please try again.');
+    return data;
+  }
+  async function loadPaymentSheets() {
+    psUi.loading = true;
+    try { const d = await psFetch('/api/payment-sheets'); psUi.list = d.sheets; psUi.canShare = d.canShare; psUi.people = d.paymentsUsers || []; }
+    catch (e) { toast(e.message, 'err'); psUi.list = psUi.list || []; }
+    finally { psUi.loading = false; }
+    if (state.route === 'payment-sheets') renderView();
+  }
+  async function loadPaymentSheet(id) {
+    try { psUi.sheet = await psFetch('/api/payment-sheets/' + encodeURIComponent(id)); }
+    catch (e) { toast(e.message, 'err'); psUi.open = null; psUi.sheet = null; }
+    if (state.route === 'payment-sheets') renderView();
+  }
+  const psDate = (d) => pdfDate(d);
+  const psRange = (sh) => sh.from === sh.to ? psDate(sh.from) : `${psDate(sh.from)} to ${psDate(sh.to)}`;
+  function viewPaymentSheets() {
+    if (psUi.open) return viewPaymentSheet();
+    if (psUi.list === null) { if (!psUi.loading) loadPaymentSheets(); return `<div class="view-header"><div><h1>Payment sheets</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>`; }
+    const payTeam = state.session && state.session.role === 'payments';
+    const rows = psUi.list.map((sh) => `
+      <tr>
+        <td><div class="cell-title">${esc(sh.title)}</div><div class="cell-sub">${esc(sh.companyName)} · ${psRange(sh)}</div></td>
+        <td class="num">${sh.count}</td>
+        <td class="num">${fmtMoney(sh.total)}</td>
+        <td class="num">${sh.unpaid > 0 ? `<strong>${fmtMoney(sh.unpaid)}</strong>` : '<span class="pill pill-paid">All paid</span>'}</td>
+        ${payTeam ? `<td>${esc(sh.createdBy || '')}</td>` : `<td class="cell-wrap">${esc((sh.sharedNames || []).join(', '))}</td>`}
+        <td class="cell-actions"><button class="btn btn-sm" data-action="ps-open" data-id="${esc(sh.id)}">Open</button></td>
+      </tr>`).join('');
+    const empty = payTeam ? 'No payment sheets have been shared with you yet. When a Main Admin or Admin shares one, it shows here and you get an email.'
+      : 'No payment sheets yet. Share one with your payments team: pick a company and the dates, and they can download it as Excel and mark lines paid.';
+    return `
+      <div class="view-header">
+        <div><h1>Payment sheets</h1><div class="sub">${payTeam ? 'Pay owed for the companies and dates shared with you. Download the Excel, then mark lines paid as you pay them.' : 'Share what you owe for a company and dates with your payments team.'}</div></div>
+        <div class="view-actions">${psUi.canShare ? '<button class="btn btn-primary" data-action="ps-new">Share a payment sheet</button>' : ''}</div>
+      </div>
+      ${psUi.list.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Sheet</th><th class="num">Lines</th><th class="num">Total</th><th class="num">Still to pay</th><th>${payTeam ? 'Shared by' : 'Shared with'}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<div class="card"><p class="helptext">${empty}</p></div>`}`;
+  }
+  function viewPaymentSheet() {
+    const sh = psUi.sheet;
+    if (!sh || sh.id !== psUi.open) { loadPaymentSheet(psUi.open); return `<div class="view-header"><div><h1>Payment sheet</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>`; }
+    const labour = sh.kind === 'labour';
+    const lines = sh.lines.filter((l) => psUi.tab === 'all' || (psUi.tab === 'paid' ? l.paid : !l.paid));
+    const unpaidCount = sh.lines.filter((l) => !l.paid).length;
+    const picked = lines.filter((l) => psUi.picked.has(l.id));
+    const pickedTotal = picked.reduce((t, l) => t + l.amount, 0);
+    const tab = (k, label, n) => `<button class="tab ${psUi.tab === k ? 'active' : ''}" data-action="ps-tab" data-tab="${k}">${label} <span class="tab-count">${n}</span></button>`;
+    const body = lines.map((l) => `
+      <tr class="${l.paid ? 'row-muted' : ''}">
+        <td><input type="checkbox" data-action="ps-pick" data-id="${esc(l.id)}" ${psUi.picked.has(l.id) ? 'checked' : ''} aria-label="Select ${esc(l.name)} ${esc(l.date)}"></td>
+        <td class="nowrap">${psDate(l.date)}</td>
+        <td><div class="cell-title">${esc(l.name)}</div>${l.detail ? `<div class="cell-sub">${esc(l.detail)}</div>` : ''}</td>
+        <td class="num">${l.qty == null ? '' : esc(String(l.qty))}</td>
+        <td class="num"><strong>${fmtMoney(l.amount)}</strong></td>
+        <td>${l.paid ? `<span class="pill pill-paid">Paid</span><div class="cell-sub">${esc([l.paidBy, l.paidAt ? fmtWhen(l.paidAt) : ''].filter(Boolean).join(', '))}</div>` : '<span class="pill pill-pending">To pay</span>'}</td>
+        <td class="cell-actions"><button class="btn btn-sm" data-action="ps-mark" data-ids="${esc(l.id)}" data-paid="${l.paid ? '0' : '1'}">${l.paid ? 'Undo' : 'Mark paid'}</button></td>
+      </tr>`).join('');
+    const byPerson = {};
+    sh.lines.forEach((l) => { const k = l.name || 'Unnamed'; byPerson[k] = byPerson[k] || { total: 0, unpaid: 0, n: 0 }; byPerson[k].total += l.amount; byPerson[k].n++; if (!l.paid) byPerson[k].unpaid += l.amount; });
+    return `
+      <div class="view-header">
+        <div><div class="crumbs"><button class="link-btn" data-action="ps-back">Payment sheets</button> /</div><h1>${esc(sh.title)}</h1>
+          <div class="sub">${esc(sh.companyName)} · ${psRange(sh)} · shared by ${esc(sh.createdBy || '')}${sh.sharedNames && sh.sharedNames.length && psUi.canShare ? ` with ${esc(sh.sharedNames.join(', '))}` : ''}</div></div>
+        <div class="view-actions">
+          <button class="btn btn-primary" data-action="ps-excel">Download Excel</button>
+          ${psUi.canShare ? '<button class="btn btn-ghost" data-action="ps-delete">Remove</button>' : ''}
+        </div>
+      </div>
+      ${sh.note ? `<div class="card" style="margin-bottom:14px;"><p style="margin:0;white-space:pre-wrap;">${esc(sh.note)}</p></div>` : ''}
+      <div class="grid-stats" style="margin-bottom:16px;">
+        <div class="stat-tile"><div class="stat-label">Total pay</div><div class="stat-value">${fmtMoney(sh.total)}</div><div class="stat-sub">${sh.count} line${sh.count === 1 ? '' : 's'}, ${Object.keys(byPerson).length} ${labour ? 'worker' : 'driver'}${Object.keys(byPerson).length === 1 ? '' : 's'}</div></div>
+        <div class="stat-tile accent"><div class="stat-label">Still to pay</div><div class="stat-value">${fmtMoney(sh.unpaid)}</div><div class="stat-sub">${unpaidCount} line${unpaidCount === 1 ? '' : 's'}</div></div>
+        <div class="stat-tile"><div class="stat-label">Paid</div><div class="stat-value">${fmtMoney(sh.paid)}</div></div>
+      </div>
+      <div class="tabs" role="tablist">${tab('unpaid', 'To pay', unpaidCount)}${tab('paid', 'Paid', sh.lines.length - unpaidCount)}${tab('all', 'All', sh.lines.length)}</div>
+      ${picked.length ? `<div class="action-bar"><span><strong>${picked.length}</strong> selected · ${fmtMoney(pickedTotal)}</span>
+        <button class="btn btn-sm btn-primary" data-action="ps-mark" data-ids="${esc(picked.map((l) => l.id).join(','))}" data-paid="1">Mark selected paid</button>
+        <button class="btn btn-sm" data-action="ps-mark" data-ids="${esc(picked.map((l) => l.id).join(','))}" data-paid="0">Mark not paid</button>
+        <button class="btn btn-sm btn-ghost" data-action="ps-pick-none">Clear</button></div>` : ''}
+      ${lines.length ? `<div class="table-wrap"><table class="data"><thead><tr><th><input type="checkbox" data-action="ps-pick-all" ${picked.length === lines.length ? 'checked' : ''} aria-label="Select all"></th><th>Date</th><th>${labour ? 'Worker' : 'Driver'}</th><th class="num">${labour ? 'Hours' : 'Parcels'}</th><th class="num">Pay</th><th>Status</th><th></th></tr></thead><tbody>${body}</tbody></table></div>`
+        : `<div class="card"><p class="helptext">${psUi.tab === 'unpaid' ? 'Everything on this sheet has been paid.' : 'Nothing here.'}</p></div>`}`;
+  }
+  function psShareForm() {
+    const companies = state.companies.filter((c) => c.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const mon = startOfWeek(new Date()); const lastMon = new Date(mon); lastMon.setDate(mon.getDate() - 7); const lastSun = new Date(mon); lastSun.setDate(mon.getDate() - 1);
+    const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+    const people = psUi.people;
+    return `<div class="modal-head"><h3>Share a payment sheet</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <form data-onsubmit="ps-share" class="ps-form">
+        <div class="field"><label class="field-label" for="ps-company">Company</label>
+          <select id="ps-company" name="companyId" required><option value="">Choose a company</option>${companies.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.type === 'labour' ? ' (labour)' : ''}</option>`).join('')}</select></div>
+        <div class="field"><span class="field-label">Dates</span>
+          <div class="seg" style="margin-bottom:10px;">
+            <button type="button" data-action="ps-quick" data-from="${toDateStr(lastMon)}" data-to="${toDateStr(lastSun)}" aria-pressed="true">Last week</button>
+            <button type="button" data-action="ps-quick" data-from="${toDateStr(mon)}" data-to="${toDateStr(sun)}" aria-pressed="false">This week</button>
+            <button type="button" data-action="ps-quick" data-from="" data-to="" aria-pressed="false">Choose dates</button>
+          </div>
+          <div class="field-row"><div class="field"><label class="field-label" for="ps-from">From</label><input id="ps-from" type="date" name="from" value="${toDateStr(lastMon)}" required></div>
+          <div class="field"><label class="field-label" for="ps-to">To</label><input id="ps-to" type="date" name="to" value="${toDateStr(lastSun)}" required></div></div></div>
+        <div class="field"><label class="field-label" for="ps-title">Name <span class="muted">(optional)</span></label><input id="ps-title" name="title" placeholder="e.g. EWE week 1 pay"></div>
+        <div class="field"><label class="field-label" for="ps-note">Note for the payments team <span class="muted">(optional)</span></label><textarea id="ps-note" name="note" rows="2"></textarea></div>
+        <div class="field"><span class="field-label">Share with</span>
+          ${people.length ? `<div class="check-list">${people.map((p) => `<label class="check-row"><input type="checkbox" name="sharedWith" value="${esc(p.id)}" checked> ${esc(p.name)}${p.email ? ` <span class="muted">${esc(p.email)}</span>` : ''}</label>`).join('')}</div>
+            <p class="helptext">They get an email, and the sheet shows on their Payment sheets page.</p>`
+          : `<p class="helptext">There are no Payments logins yet. ${state.session && state.session.role === 'admin' ? 'Add one on Users and access (choose the Payments role), then come back here.' : 'Ask a Main Admin to add a Payments login for your payments team.'}</p>`}</div>
+        <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit" ${people.length ? '' : 'disabled'}>Share sheet</button></div>
+      </form>`;
+  }
+  async function psDownloadExcel(sh) {
+    const ExcelJS = await excelLib();
+    const labour = sh.kind === 'labour';
+    const wb = new ExcelJS.Workbook(); wb.creator = state.settings.businessName || 'The Big Box Group';
+    const ws = wb.addWorksheet('Payments');
+    ws.columns = [{ width: 13 }, { width: 26 }, { width: 24 }, { width: 10 }, { width: 13 }, { width: 10 }, { width: 18 }, { width: 18 }];
+    ws.addRow([`${state.settings.businessName || 'The Big Box Group'}: ${sh.title}`]).font = { bold: true, size: 13 };
+    ws.addRow([`${sh.companyName}, ${psRange(sh)}. Downloaded ${new Date().toLocaleString('en-AU')}.`]).font = { color: { argb: 'FF555555' } };
+    if (sh.note) ws.addRow([sh.note]).font = { italic: true, color: { argb: 'FF555555' } };
+    ws.addRow([]);
+    const head = ws.addRow(['Date', labour ? 'Worker' : 'Driver', 'Details', labour ? 'Hours' : 'Parcels', 'Pay', 'Status', 'Paid on', 'Paid by']);
+    head.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF131F3C' } }; });
+    const first = ws.rowCount + 1;
+    for (const l of sh.lines) {
+      const [y, m, d] = l.date.split('-').map(Number);
+      const row = ws.addRow([new Date(Date.UTC(y, m - 1, d)), l.name, l.detail, l.qty == null ? null : l.qty, l.amount, l.paid ? 'Paid' : 'To pay', l.paidAt ? new Date(l.paidAt).toLocaleDateString('en-AU') : '', l.paidBy || '']);
+      row.getCell(1).numFmt = 'dd/mm/yyyy'; row.getCell(5).numFmt = '"$"#,##0.00';
+    }
+    const last = ws.rowCount;
+    const tot = ws.addRow(['', 'Total', '', '', sh.lines.length ? { formula: `SUM(E${first}:E${last})`, result: sh.total } : 0]);
+    const due = ws.addRow(['', 'Still to pay', '', '', sh.lines.length ? { formula: `SUMIF(F${first}:F${last},"To pay",E${first}:E${last})`, result: sh.unpaid } : 0]);
+    [tot, due].forEach((r) => { r.font = { bold: true }; r.getCell(5).numFmt = '"$"#,##0.00'; });
+    ws.views = [{ state: 'frozen', ySplit: first - 1 }];
+    if (sh.lines.length) ws.autoFilter = { from: { row: first - 1, column: 1 }, to: { row: last, column: 8 } };
+    const ws2 = wb.addWorksheet(labour ? 'By worker' : 'By driver');
+    ws2.columns = [{ width: 28 }, { width: 10 }, { width: 14 }, { width: 14 }];
+    const h2 = ws2.addRow([labour ? 'Worker' : 'Driver', 'Lines', 'Total pay', 'Still to pay']);
+    h2.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF131F3C' } }; });
+    const people = {};
+    sh.lines.forEach((l) => { const k = l.name || 'Unnamed'; people[k] = people[k] || { n: 0, t: 0, u: 0 }; people[k].n++; people[k].t += l.amount; if (!l.paid) people[k].u += l.amount; });
+    Object.keys(people).sort().forEach((k) => { const r = ws2.addRow([k, people[k].n, Math.round(people[k].t * 100) / 100, Math.round(people[k].u * 100) / 100]); r.getCell(3).numFmt = r.getCell(4).numFmt = '"$"#,##0.00'; });
+    const buf = await wb.xlsx.writeBuffer();
+    const safe = (x) => String(x || '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    await downloadBlobInBrowser(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Payments-${safe(sh.companyName)}-${sh.from}-to-${sh.to}.xlsx`);
+  }
+
   // Website enquiries: "Hire a labourer", "Register for work" and newsletter
   // sign-ups sent from the public home page. Each is also emailed to the office.
   const enqUi = { rows: null, loading: false, kind: '', open: '' };
@@ -3125,7 +3308,7 @@
           <h3>Your details</h3>
           <dl class="kv">
             <dt>Name</dt><dd>${esc(s.name || '')}</dd>
-            <dt>Role</dt><dd>${roleBadge(s.role)}${s.subcontractorName ? ` · ${esc(s.subcontractorName)}` : ''}</dd>
+            <dt>Role</dt><dd>${roleBadge(s.kind || s.role)}${s.subcontractorName ? ` · ${esc(s.subcontractorName)}` : ''}</dd>
             ${s.email ? `<dt>Email</dt><dd>${esc(s.email)}</dd>` : ''}
             ${s.username ? `<dt>Username</dt><dd>@${esc(s.username)}</dd>` : ''}
             ${s.mobile ? `<dt>Mobile</dt><dd>${esc(s.mobile)}</dd>` : ''}
@@ -3250,10 +3433,11 @@
       };
       if (!data.name) { toast('Enter their name.', 'err'); return; }
       if (!data.email && !data.mobile && !data.username) { toast('Add an email, mobile or username so they can sign in.', 'err'); return; }
-      if (role === 'subadmin') {
+      if (role === 'subadmin' || role === 'subcontractor') {
         data.companyIds = fd.getAll('companyIds').map(String);
-        data.permissions = fd.getAll('permissions').map(String);
+        if (role === 'subadmin') data.permissions = fd.getAll('permissions').map(String);
         data.subcontractorName = String(fd.get('subcontractorName') || '').trim();
+        if (!data.companyIds.length) { toast('Tick at least one company.', 'err'); return; }
       }
       if (role === 'admin') data.adminPermissions = fd.getAll('adminPermissions').map(String);
       if (role === 'staff') data.pages = fd.getAll('pages').map(String);
@@ -3325,12 +3509,12 @@
   document.addEventListener('change', (e) => {
     const f = e.target && e.target.closest && e.target.closest('.user-form');
     if (!f || e.target.name !== 'role') return;
-    f.querySelectorAll('[data-role-panel]').forEach((p) => { p.hidden = p.dataset.rolePanel !== e.target.value; });
+    f.querySelectorAll('[data-role-panel]').forEach((p) => { p.hidden = !p.dataset.rolePanel.split(' ').includes(e.target.value); });
   });
 
   // View router
   const VIEWS = {
-    users: viewUsers, activity: viewActivity, account: viewAccount, enquiries: viewEnquiries,
+    users: viewUsers, activity: viewActivity, account: viewAccount, enquiries: viewEnquiries, 'payment-sheets': viewPaymentSheets,
     onboarding: viewOnboarding, applications: viewApplications, documents: viewDocuments, 'driver-review': viewDriverReview,
     dashboard: viewDashboard, entry: viewEntry, records: viewRecords, drivers: viewDrivers, companies: viewCompanies,
     summary: viewSummary, export: viewExport, settings: viewSettings,
@@ -5931,6 +6115,7 @@
     else if (route !== base) state.route = route;
     const fab = document.getElementById('aiFab'); if (fab) fab.hidden = !state.session;
     document.getElementById('content').innerHTML = VIEWS[route]();
+    hideViewOnlyButtons(document.getElementById('content'));
     document.querySelectorAll('.bell-count').forEach((el) => { el.textContent = String(notifUi.unread); el.hidden = !notifUi.unread; });
     if (route === 'driver-route' || route === 'routes') saveRouteDraftSoon();
     if (document.getElementById('routeMap')) initRouteMap(); else if (routeMap) { try { routeMap.remove(); } catch (e) {} routeMap = null; }
@@ -7335,6 +7520,7 @@
     const fn = ACTIONS[el.dataset.action];
     if (!fn) return;
     e.preventDefault();
+    if (isViewOnly() && VIEW_ONLY_BLOCKED.test(el.dataset.action)) { toast('Your login is view only. Ask a Main Admin or Admin to make changes.', 'err'); return; }
     try {
       await fn(el, e);
     } catch (err) {
@@ -7352,6 +7538,7 @@
   document.addEventListener('change', (e) => {
     const el = e.target.closest('[data-onchange]');
     if (!el) return;
+    if (isViewOnly() && VIEW_ONLY_CHANGES.test(el.dataset.onchange)) { toast('Your login is view only.', 'err'); return; }
     const fn = CHANGE_HANDLERS[el.dataset.onchange];
     if (fn) fn(el, e);
   });
@@ -7443,7 +7630,7 @@
 
       <div class="card" style="margin-bottom:18px;" id="ps-security">
         <h3 style="margin-bottom:4px;">Sign-in security</h3>
-        <p class="helptext" style="margin:0 0 14px;">Everyone enters a 6-digit code after their password or PIN, emailed to them or from an authenticator app. Main Admins, Sub-Admins, Managers and Staff also need a strong password.</p>
+        <p class="helptext" style="margin:0 0 14px;">Everyone enters a 6-digit code after their password or PIN, emailed to them or from an authenticator app. Main Admins, Admins, Managers and Staff also need a strong password.</p>
         <form data-onsubmit="ps-security-save">
           <div class="field-row" style="margin-bottom:12px;">
             <div class="field"><label class="field-label">Sign out after inactivity (minutes)</label><input type="number" name="idleMinutes" min="5" max="240" value="${sec.idleMinutes}"></div>
@@ -10044,6 +10231,52 @@
       const days = new Set(picked.map((x) => x.date)).size;
       const btn = document.querySelector('[data-action="entry-upload-save"]');
       if (btn) { btn.disabled = !picked.length; btn.textContent = `Add ${picked.length} record${picked.length === 1 ? '' : 's'}${days > 1 ? ` over ${days} days` : ''}`; }
+    },
+  });
+
+  Object.assign(ACTIONS, {
+    'ps-new': async () => { if (!psUi.list) await loadPaymentSheets(); openModal(psShareForm()); },
+    'ps-quick': (el) => {
+      const f = el.closest('form'); f.querySelectorAll('[data-action=ps-quick]').forEach((b) => b.setAttribute('aria-pressed', b === el ? 'true' : 'false'));
+      if (el.dataset.from) { f.querySelector('[name=from]').value = el.dataset.from; f.querySelector('[name=to]').value = el.dataset.to; } else f.querySelector('[name=from]').focus();
+    },
+    'ps-open': (el) => { psUi.open = el.dataset.id; psUi.sheet = null; psUi.tab = 'unpaid'; psUi.picked = new Set(); renderView(); window.scrollTo(0, 0); },
+    'ps-back': () => { psUi.open = null; psUi.sheet = null; psUi.list = null; renderView(); },
+    'ps-tab': (el) => { psUi.tab = el.dataset.tab; psUi.picked = new Set(); renderView(); },
+    'ps-pick': (el) => { const id = el.dataset.id; if (psUi.picked.has(id)) psUi.picked.delete(id); else psUi.picked.add(id); renderView(); },
+    'ps-pick-all': () => {
+      const sh = psUi.sheet; const lines = sh.lines.filter((l) => psUi.tab === 'all' || (psUi.tab === 'paid' ? l.paid : !l.paid));
+      psUi.picked = lines.every((l) => psUi.picked.has(l.id)) ? new Set() : new Set(lines.map((l) => l.id)); renderView();
+    },
+    'ps-pick-none': () => { psUi.picked = new Set(); renderView(); },
+    'ps-mark': async (el) => {
+      const ids = String(el.dataset.ids || '').split(',').filter(Boolean); const paid = el.dataset.paid === '1';
+      try {
+        const r = await psFetch(`/api/payment-sheets/${encodeURIComponent(psUi.open)}/paid`, { lineIds: ids, paid });
+        psUi.picked = new Set();
+        toast(r.changed ? `${r.changed} line${r.changed === 1 ? '' : 's'} marked ${paid ? 'paid' : 'not paid'}.` : 'Nothing changed.', 'ok');
+        await loadPaymentSheet(psUi.open);
+      } catch (e) { toast(e.message, 'err'); }
+    },
+    'ps-excel': async () => {
+      try { await loadPaymentSheet(psUi.open); await psDownloadExcel(psUi.sheet); } catch (e) { toast(e.message || 'Could not make the Excel file.', 'err'); }
+    },
+    'ps-delete': async () => {
+      if (!await confirmDialog('Remove this payment sheet? The payments team won\u2019t see it any more. Records stay exactly as they are.', { okLabel: 'Remove', danger: true })) return;
+      try { await psFetch(`/api/payment-sheets/${encodeURIComponent(psUi.open)}/delete`, {}); toast('Payment sheet removed.', 'ok'); psUi.open = null; psUi.sheet = null; psUi.list = null; renderView(); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+  });
+  Object.assign(SUBMIT_HANDLERS, {
+    'ps-share': async (form) => {
+      const fd = new FormData(form);
+      const body = { companyId: fd.get('companyId'), from: fd.get('from'), to: fd.get('to'), title: fd.get('title'), note: fd.get('note'), sharedWith: fd.getAll('sharedWith') };
+      if (!body.companyId) { toast('Choose a company.', 'err'); return; }
+      try {
+        const r = await psFetch('/api/payment-sheets', body);
+        closeModal(); toast('Shared with the payments team.', 'ok');
+        psUi.list = null; psUi.open = r.id; psUi.sheet = null; psUi.tab = 'unpaid'; psUi.picked = new Set(); await loadPaymentSheets();
+      } catch (e) { toast(e.message, 'err'); }
     },
   });
 

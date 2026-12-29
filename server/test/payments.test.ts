@@ -1,0 +1,125 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from './client.js';
+import { startTestServer } from './server.js';
+
+describe('login levels and payment sheets', () => {
+  let t: Awaited<ReturnType<typeof startTestServer>>;
+  let admin: Client, pay: { id: string; client: Client }, pay2: { id: string; client: Client };
+  let sub: { id: string; client: Client }, subc: { id: string; client: Client };
+  let ewe: string, amz: string, wh: string;
+  before(async () => {
+    t = await startTestServer();
+    admin = await t.firstAdmin();
+    ewe = (await admin.post('/api/data/companies', { name: 'EWE', type: 'delivery', rateType: 'fixed', carRate: 280, vanRate: 330, chargeCarRate: 340, chargeVanRate: 410, active: true })).data.id;
+    amz = (await admin.post('/api/data/companies', { name: 'Amazon Flex', type: 'delivery', rateType: 'fixed', carRate: 200, chargeCarRate: 250, active: true })).data.id;
+    wh = (await admin.post('/api/data/companies', { name: 'Northgate', type: 'labour', rate: 42, active: true })).data.id;
+    await admin.post('/api/data/drivers', { id: 'd1', name: 'Ramesh Kumar', companyIds: [ewe], active: true });
+    await admin.post('/api/data/drivers', { id: 'd2', name: 'Priya Shah', companyIds: [amz], active: true });
+    await admin.put('/api/data/days/2026-12-01', { date: '2026-12-01', records: [
+      { id: 'r1', driverName: 'Ramesh Kumar', companyName: 'EWE', companyId: ewe, vehicle: 'Van', baseRate: 330, bonus: 20, adjustment: 0, status: 'Approved', block: 'B1' },
+      { id: 'r2', driverName: 'Priya Shah', companyName: 'Amazon Flex', companyId: amz, vehicle: 'Car', baseRate: 200, status: 'Pending' },
+    ] });
+    await admin.put('/api/data/days/2026-12-03', { date: '2026-12-03', records: [
+      { id: 'r3', driverName: 'Ramesh Kumar', companyName: 'EWE', companyId: ewe, vehicle: 'Van', baseRate: 330, status: 'Pending' },
+      { id: 'r4', driverName: 'Ramesh Kumar', companyName: 'EWE', companyId: ewe, vehicle: 'Van', baseRate: 330, status: 'Cancelled' },
+    ] });
+    await admin.put('/api/data/days/2026-12-20', { date: '2026-12-20', records: [{ id: 'r5', driverName: 'Ramesh Kumar', companyName: 'EWE', companyId: ewe, baseRate: 330 }] });
+    await admin.post('/api/data/labourLogs', { id: 'g1', labourName: 'Ravi Patel', companyId: wh, date: '2026-12-02', hours: 8, payAmount: 256, amount: 336, status: 'Approved' });
+    await admin.post('/api/data/labourLogs', { id: 'g2', labourName: 'Ravi Patel', companyId: wh, date: '2026-12-02', hours: 4, payAmount: 128, status: 'Pending' });
+    pay = await t.inviteAndJoin(admin, { name: 'Pat Payments', username: 'pat', email: 'pat@example.com', role: 'payments', active: true });
+    pay2 = await t.inviteAndJoin(admin, { name: 'Other Payer', username: 'other', email: 'other@example.com', role: 'payments', active: true });
+    sub = await t.inviteAndJoin(admin, { name: 'Bob Admin', username: 'bob', email: 'bob@example.com', role: 'subadmin', companyIds: [ewe], active: true });
+    subc = await t.inviteAndJoin(admin, { name: 'Sam Subbie', username: 'sam', email: 'sam@example.com', role: 'subcontractor', companyIds: [ewe], subcontractorName: 'Sam Couriers', active: true });
+  });
+  after(async () => { await t.close(); });
+
+  it('names the logins in the new order', async () => {
+    const me = await subc.client.get('/api/auth/me');
+    assert.equal(me.data.user.kind, 'subcontractor');
+    assert.deepEqual(me.data.user.permissions, ['drivers.view', 'records.view', 'reports.view']);
+    assert.equal((await pay.client.get('/api/auth/me')).data.user.role, 'payments');
+  });
+
+  it('a Sub-contractor sees their company\u2019s drivers, records and pay, but never charges or other companies', async () => {
+    const drivers = (await subc.client.get('/api/data/drivers')).data;
+    const names = (Array.isArray(drivers) ? drivers : drivers.docs || drivers.items || []).map((d: any) => d.data?.name ?? d.name);
+    assert.deepEqual(names, ['Ramesh Kumar']);
+    const day = await subc.client.get('/api/data/days/2026-12-01');
+    assert.equal(day.data.exists, true);
+    assert.deepEqual(day.data.data.records.map((r: any) => r.id), ['r1']);
+    assert.equal(day.data.data.records[0].baseRate, 330);
+    assert.equal('charge' in day.data.data.records[0], false);
+    const co = await subc.client.get(`/api/data/companies/${ewe}`);
+    assert.equal(co.data.data.chargeVanRate, undefined);
+    assert.equal((await subc.client.get(`/api/data/companies/${amz}`)).data.exists, false);
+  });
+
+  it('a Sub-contractor can\u2019t change anything', async () => {
+    assert.equal((await subc.client.put('/api/data/days/2026-12-01', { date: '2026-12-01', records: [{ id: 'r1', driverName: 'Ramesh Kumar', companyName: 'EWE', companyId: ewe, baseRate: 999 }] })).status, 403);
+    assert.equal((await subc.client.post('/api/data/drivers', { name: 'New Person', companyIds: [ewe] })).status, 403);
+    assert.equal((await subc.client.patch('/api/data/drivers/d1', { name: 'Renamed' })).status, 403);
+    assert.equal((await subc.client.post('/api/data/staff', { name: 'X', mobile: '0400999999', pin: '1234', role: 'driver', driverId: 'd1' })).status, 403);
+    assert.equal((await subc.client.get('/api/payment-sheets')).status, 403);
+    assert.equal((await admin.get('/api/data/days/2026-12-01')).data.data.records[0].baseRate, 330);
+  });
+
+  it('only Main Admins and Admins share sheets, and Admins only for their companies', async () => {
+    assert.equal((await pay.client.post('/api/payment-sheets', { companyId: ewe, from: '2026-12-01', to: '2026-12-07', sharedWith: [pay.id] })).status, 403);
+    assert.equal((await sub.client.post('/api/payment-sheets', { companyId: amz, from: '2026-12-01', to: '2026-12-07', sharedWith: [pay.id] })).status, 403);
+    assert.match((await admin.post('/api/payment-sheets', { companyId: ewe, from: '2026-12-07', to: '2026-12-01', sharedWith: [pay.id] })).data.error, /end date/);
+    assert.match((await admin.post('/api/payment-sheets', { companyId: ewe, from: '2026-12-01', to: '2026-12-07', sharedWith: [] })).data.error, /payments team/);
+    const r = await sub.client.post('/api/payment-sheets', { companyId: ewe, from: '2026-12-01', to: '2026-12-07', sharedWith: [pay.id] });
+    assert.equal(r.status, 201);
+    assert.ok(t.env.mail.sent.some((m) => m.to === 'pat@example.com' && /Payment sheet shared/.test(m.subject)));
+  });
+
+  it('the payments team sees only sheets shared with them, with the right lines and totals', async () => {
+    const list = (await pay.client.get('/api/payment-sheets')).data;
+    assert.equal(list.sheets.length, 1);
+    assert.equal(list.canShare, false);
+    const s = list.sheets[0];
+    assert.equal(s.count, 2); // r1 + r3; r4 cancelled, r5 outside the dates, r2 other company
+    assert.equal(s.total, 680);
+    assert.equal(s.paid, 0);
+    assert.equal((await pay2.client.get('/api/payment-sheets')).data.sheets.length, 0);
+    assert.equal((await pay2.client.get(`/api/payment-sheets/${s.id}`)).status, 404);
+    const full = (await pay.client.get(`/api/payment-sheets/${s.id}`)).data;
+    assert.deepEqual(full.lines.map((l: any) => [l.date, l.name, l.amount]), [['2026-12-01', 'Ramesh Kumar', 350], ['2026-12-03', 'Ramesh Kumar', 330]]);
+    // the payments team can't read the app's data directly
+    const days = (await pay.client.get('/api/data/days')).data;
+    assert.equal((Array.isArray(days) ? days : days.docs || days.items || []).length, 0);
+    assert.equal((await pay.client.get(`/api/data/companies/${ewe}`)).data.exists, false);
+  });
+
+  it('marking lines paid marks the records paid, and can be undone', async () => {
+    const s = (await pay.client.get('/api/payment-sheets')).data.sheets[0];
+    const r = await pay.client.post(`/api/payment-sheets/${s.id}/paid`, { lineIds: [`delivery:2026-12-01:r1`], paid: true });
+    assert.equal(r.data.changed, 1);
+    const rec = (await admin.get('/api/data/days/2026-12-01')).data.data.records.find((x: any) => x.id === 'r1');
+    assert.equal(rec.status, 'Paid');
+    assert.equal(rec.paidBy, 'Pat Payments');
+    assert.equal((await admin.get('/api/data/days/2026-12-01')).data.data.records.find((x: any) => x.id === 'r2').status, 'Pending');
+    assert.equal((await pay.client.get(`/api/payment-sheets/${s.id}`)).data.paid, 350);
+    assert.equal((await pay.client.post(`/api/payment-sheets/${s.id}/paid`, { lineIds: ['delivery:2026-12-01:r2'] })).status, 409);
+    await pay.client.post(`/api/payment-sheets/${s.id}/paid`, { lineIds: [`delivery:2026-12-01:r1`], paid: false });
+    assert.equal((await admin.get('/api/data/days/2026-12-01')).data.data.records.find((x: any) => x.id === 'r1').status, 'Approved');
+  });
+
+  it('labour company sheets use approved labour logs and mark them paid', async () => {
+    const r = await admin.post('/api/payment-sheets', { companyId: wh, from: '2026-12-01', to: '2026-12-31', sharedWith: [pay.id, pay2.id] });
+    const s = (await pay2.client.get(`/api/payment-sheets/${r.data.id}`)).data;
+    assert.equal(s.kind, 'labour');
+    assert.deepEqual(s.lines.map((l: any) => [l.id, l.qty, l.amount]), [['labour:g1', 8, 256]]);
+    await pay2.client.post(`/api/payment-sheets/${r.data.id}/paid`, { lineIds: ['labour:g1'] });
+    const g = (await admin.get('/api/data/labourLogs/g1')).data.data;
+    assert.equal(g.paid, true);
+    assert.equal(g.status, 'Approved');
+  });
+
+  it('only a Main Admin or Admin can remove a sheet', async () => {
+    const s = (await pay.client.get('/api/payment-sheets')).data.sheets[0];
+    assert.equal((await pay.client.post(`/api/payment-sheets/${s.id}/delete`)).status, 403);
+    assert.equal((await admin.post(`/api/payment-sheets/${s.id}/delete`)).status, 200);
+  });
+});

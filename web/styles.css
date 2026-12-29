@@ -990,3 +990,5 @@ td.cell-actions .btn { margin: 2px 0; }
 }
 .brand-logo { display: block; width: 168px; height: auto; flex: none; }
 .auth-logo-img { display: block; width: 220px; height: auto; }
+.ps-form .field-row { display: flex; gap: 12px; }
+.ps-form .field-row .field { flex: 1; }

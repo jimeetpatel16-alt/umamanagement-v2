@@ -1,0 +1,165 @@
+// Payment sheets: a Main Admin or Admin shares "what we owe for this company
+// between these dates" with the payments team. A sheet stores only the company,
+// the dates and who it's shared with; its lines are worked out from the daily
+// records (driver pay) or approved labour logs (worker pay) each time it is opened,
+// so it is always up to date. The payments team marks lines Paid on the sheet,
+// which marks the record or labour log itself as paid.
+import { randomUUID } from 'node:crypto';
+import type { AppEnv } from './env.js';
+import { Account, recordInScope, subadminScope } from './access.js';
+import { currentAccount, fail, json, jsonBody, clientIp } from './auth.js';
+import { logActivity } from './activity.js';
+
+export const SHEETS = 'paymentSheets';
+const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+const isDate = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+const round = (n: number) => Math.round(n * 100) / 100;
+
+type Line = { id: string; kind: 'delivery' | 'labour'; date: string; name: string; detail: string; qty: number | null; amount: number; paid: boolean; paidAt?: string; paidBy?: string; status?: string };
+
+/** Who may create, see and delete sheets. Payments users only see sheets shared with them. */
+async function canManageCompany(env: AppEnv, account: Account, companyId: string) {
+  if (account.role === 'admin') return true;
+  if (account.role === 'subadmin' && account.kind === 'subadmin') return (await subadminScope(env, account)).companyIds.has(companyId);
+  return false;
+}
+async function canOpen(env: AppEnv, account: Account, sheet: any) {
+  if (account.role === 'payments') return Array.isArray(sheet.sharedWith) && sheet.sharedWith.includes(account.id);
+  return canManageCompany(env, account, String(sheet.companyId));
+}
+
+/** The lines on a sheet, worked out from the live data. */
+async function sheetLines(env: AppEnv, sheet: any): Promise<{ lines: Line[]; company: any }> {
+  const company = (await env.store.get('companies', String(sheet.companyId)))?.data || null;
+  if (!company) return { lines: [], company: null };
+  const scope = { companyIds: new Set([String(sheet.companyId)]), companyNames: new Set([norm(company.name)]), driverIds: new Set<string>(), driverNames: new Set<string>() };
+  const lines: Line[] = [];
+  if (company.type === 'labour') {
+    for (const g of await env.store.list('labourLogs')) {
+      const d = g.data || {};
+      if (String(d.companyId) !== String(sheet.companyId) || d.status !== 'Approved' || !(d.date >= sheet.from && d.date <= sheet.to)) continue;
+      lines.push({ id: `labour:${g.id}`, kind: 'labour', date: d.date, name: String(d.labourName || ''), detail: [d.workType, d.category].filter(Boolean).join(', '),
+        qty: Number(d.hours) || 0, amount: round(Number(d.payAmount) || 0), paid: !!d.paid, paidAt: d.paidAt, paidBy: d.paidBy });
+    }
+  } else {
+    for (const day of await env.store.list('days')) {
+      if (!(day.id >= sheet.from && day.id <= sheet.to)) continue;
+      for (const r of day.data?.records || []) {
+        if (!recordInScope(r, scope) || r.status === 'Cancelled') continue;
+        const pay = (Number(r.baseRate) || 0) + (Number(r.bonus) || 0) + (Number(r.adjustment) || 0);
+        lines.push({ id: `delivery:${day.id}:${r.id}`, kind: 'delivery', date: day.id, name: String(r.driverName || ''), detail: [r.block, r.vehicle].filter(Boolean).join(', '),
+          qty: r.parcels != null ? Number(r.parcels) || 0 : null, amount: round(pay), paid: r.status === 'Paid', paidAt: r.paidAt, paidBy: r.paidBy, status: r.status || 'Pending' });
+      }
+    }
+  }
+  lines.sort((a, b) => (a.date + a.name).localeCompare(b.date + b.name));
+  return { lines, company };
+}
+
+async function sheetOut(env: AppEnv, id: string, sheet: any, withLines: boolean) {
+  const base = { id, title: sheet.title, companyId: sheet.companyId, companyName: sheet.companyName, from: sheet.from, to: sheet.to, note: sheet.note || '',
+    sharedWith: sheet.sharedWith || [], sharedNames: sheet.sharedNames || [], createdBy: sheet.createdBy, createdAt: sheet.createdAt };
+  const { lines, company } = await sheetLines(env, sheet);
+  const total = round(lines.reduce((t, l) => t + l.amount, 0)), paid = round(lines.filter((l) => l.paid).reduce((t, l) => t + l.amount, 0));
+  return { ...base, kind: company?.type === 'labour' ? 'labour' : 'delivery', count: lines.length, total, paid, unpaid: round(total - paid), ...(withLines ? { lines } : {}) };
+}
+
+async function paymentsUsers(env: AppEnv) {
+  return (await env.store.list('staff')).filter((s) => norm(s.data?.role) === 'payments' && s.data?.active !== false)
+    .map((s) => ({ id: s.id, name: String(s.data?.name || ''), email: String(s.data?.email || '') }));
+}
+
+export async function paymentRoutes(request: Request, env: AppEnv, path: string, method: string) {
+  if (!path.startsWith('/api/payment-sheets')) return null;
+  const account = await currentAccount(request, env);
+  if (!account) return fail('Sign in required.', 401);
+  const managing = account.role === 'admin' || (account.role === 'subadmin' && account.kind === 'subadmin');
+  if (!managing && account.role !== 'payments') return fail('You do not have access to payment sheets.', 403);
+  const ip = clientIp(request);
+
+  if (path === '/api/payment-sheets' && method === 'GET') {
+    const out: any[] = [];
+    for (const r of await env.store.list(SHEETS)) if (await canOpen(env, account, r.data)) out.push(await sheetOut(env, r.id, r.data, false));
+    out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    return json({ sheets: out, canShare: managing, paymentsUsers: managing ? await paymentsUsers(env) : [] });
+  }
+
+  if (path === '/api/payment-sheets' && method === 'POST') {
+    if (!managing) return fail('Only a Main Admin or Admin can share payment sheets.', 403);
+    const body = await jsonBody(request);
+    const companyId = String(body?.companyId || ''), from = String(body?.from || ''), to = String(body?.to || '');
+    const company = (await env.store.get('companies', companyId))?.data;
+    if (!company) return fail('Choose a company.');
+    if (!(await canManageCompany(env, account, companyId))) return fail('You can only share payments for your own companies.', 403);
+    if (!isDate(from) || !isDate(to) || from > to) return fail('Choose a start date and an end date (the end can\u2019t be before the start).');
+    const people = await paymentsUsers(env);
+    const wanted = Array.isArray(body?.sharedWith) ? body.sharedWith.map(String) : [];
+    const shared = people.filter((p) => wanted.includes(p.id));
+    if (!shared.length) return fail(people.length ? 'Choose who in the payments team should see it.' : 'Add a Payments login first (Users and access), then share the sheet with them.');
+    const id = randomUUID(), at = env.clock().toISOString();
+    const title = String(body?.title || '').trim().slice(0, 120) || `${company.name} pay, ${from} to ${to}`;
+    const sheet = { title, companyId, companyName: company.name, from, to, note: String(body?.note || '').trim().slice(0, 1000),
+      sharedWith: shared.map((p) => p.id), sharedNames: shared.map((p) => p.name), createdBy: account.name, createdById: account.id, createdAt: at };
+    await env.store.put(SHEETS, id, sheet, { createdAt: at });
+    await logActivity(env, account, { action: 'create', entity: SHEETS, entityId: id, summary: `${account.name} shared the payment sheet "${title}" with ${shared.map((p) => p.name).join(', ')}`, companyIds: [companyId], ip });
+    for (const p of shared) {
+      if (!p.email) continue;
+      await env.mail.send({ to: p.email, subject: `Payment sheet shared: ${title}`, text: `Hi ${p.name.split(' ')[0] || 'there'},\n\n${account.name} shared a payment sheet with you: ${title}.\n\nSign in to The Big Box Group and open Payment sheets to see it, download the Excel and mark lines paid.\n\nThe Big Box Group` }).catch(() => false);
+    }
+    return json({ id }, 201);
+  }
+
+  const m = path.match(/^\/api\/payment-sheets\/([A-Za-z0-9-]{1,80})(\/paid|\/delete)?$/);
+  if (!m) return null;
+  const doc = await env.store.get(SHEETS, m[1]);
+  if (!doc || !(await canOpen(env, account, doc.data))) return fail('That payment sheet was not found or isn\u2019t shared with you.', 404);
+
+  if (!m[2] && method === 'GET') return json(await sheetOut(env, doc.id, doc.data, true));
+
+  if (m[2] === '/delete' && method === 'POST') {
+    if (!managing) return fail('Only a Main Admin or Admin can remove a payment sheet.', 403);
+    await env.store.delete(SHEETS, doc.id);
+    await logActivity(env, account, { action: 'delete', entity: SHEETS, entityId: doc.id, summary: `${account.name} removed the payment sheet "${doc.data.title}"`, companyIds: [doc.data.companyId], ip });
+    return json({ ok: true });
+  }
+
+  if (m[2] === '/paid' && method === 'POST') {
+    const body = await jsonBody(request);
+    const paid = body?.paid !== false;
+    const ids = new Set<string>((Array.isArray(body?.lineIds) ? body.lineIds : []).map(String));
+    if (!ids.size) return fail('Tick the lines to mark.');
+    const { lines } = await sheetLines(env, doc.data);
+    const chosen = lines.filter((l) => ids.has(l.id));
+    if (chosen.length !== ids.size) return fail('Some of those lines are no longer on this sheet. Refresh and try again.', 409);
+    const at = env.clock().toISOString();
+    const byDay = new Map<string, Set<string>>();
+    let changed = 0, amount = 0;
+    for (const l of chosen) {
+      if (l.paid === paid) continue;
+      changed++; amount += l.amount;
+      if (l.kind === 'labour') {
+        const logId = l.id.slice('labour:'.length);
+        const g = await env.store.get('labourLogs', logId);
+        if (g) await env.store.put('labourLogs', logId, { ...g.data, paid, paidAt: paid ? at : null, paidBy: paid ? account.name : null, updatedAt: at });
+      } else {
+        const [, day, recId] = l.id.split(':');
+        if (!byDay.has(day)) byDay.set(day, new Set());
+        byDay.get(day)!.add(recId);
+      }
+    }
+    for (const [day, recIds] of byDay) {
+      const d = await env.store.get('days', day);
+      if (!d) continue;
+      const records = (d.data?.records || []).map((r: any) => recIds.has(String(r.id))
+        ? { ...r, status: paid ? 'Paid' : 'Approved', paidAt: paid ? at : null, paidBy: paid ? account.name : null }
+        : r);
+      await env.store.put('days', day, { ...d.data, records, updatedAt: at });
+    }
+    if (changed) {
+      await logActivity(env, account, { action: 'update', entity: SHEETS, entityId: doc.id,
+        summary: `${account.name} marked ${changed} line${changed === 1 ? '' : 's'} (${amount.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' })}) ${paid ? 'paid' : 'not paid'} on "${doc.data.title}"`, companyIds: [doc.data.companyId], ip });
+    }
+    return json({ ok: true, changed });
+  }
+  return null;
+}

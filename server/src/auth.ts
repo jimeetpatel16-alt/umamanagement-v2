@@ -176,6 +176,7 @@ export async function accountResponse(env: AppEnv, account: Account) {
     companyIds: account.role === 'subadmin' ? account.companyIds : undefined,
     permissions: account.role === 'subadmin' ? account.permissions : account.role === 'admin' ? account.adminPermissions : undefined,
     subcontractorName: account.subcontractorName || undefined,
+    kind: account.kind,
     mfaEnabled: true,
     mfaMethod: auth?.totpEnc && auth.mfaMethod !== 'email' ? 'totp' : 'email',
     recoveryCodesLeft: (auth?.recovery || []).length,
@@ -728,7 +729,7 @@ export async function userAdminRoutes(request: Request, env: AppEnv, path: strin
 }
 
 export const maskEmail = (e: string) => String(e).replace(/^(.)(.*)(@.*)$/, (_m, a, b, c) => a + '*'.repeat(Math.min(6, b.length)) + c);
-export const roleLabel = (r: string) => ({ admin: 'Main Admin', manager: 'Manager', staff: 'Staff', subadmin: 'Sub-Admin', driver: 'Driver', labour: 'Labour' } as Record<string, string>)[r] || r;
+export const roleLabel = (r: string) => ({ admin: 'Main Admin', subadmin: 'Admin', subcontractor: 'Sub-contractor', manager: 'Manager', staff: 'Staff', payments: 'Payments', driver: 'Driver', labour: 'Labour' } as Record<string, string>)[r] || r;
 
 /** Security summary for the Users list (no secrets). */
 export async function loginSecuritySummary(env: AppEnv) {

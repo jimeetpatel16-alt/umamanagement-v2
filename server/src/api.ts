@@ -468,7 +468,7 @@ function canWrite(account: Account, collection: string, method: string) {
   return false;
 }
 
-/** Companies a change touches (so Sub-Admins can see it in the activity log). */
+/** Companies a change touches (so Admins can see it in the activity log). */
 function companiesOf(collection: string, id: string, data: any): string[] {
   if (!data) return [];
   if (collection === 'companies') return [id];
@@ -749,11 +749,11 @@ async function api(request: Request, env: Env): Promise<Response> {
     const already = await readDoc(env, collection, newId);
     if (already && !['admin', 'manager'].includes(account.role)) return fail('A record with this id already exists.', 409);
     if (collection === 'staff') {
-      if (!canManagePortalLogin(account, body?.role)) return fail('Only a Main Admin who manages users can create Admin, Manager, Staff or Sub-Admin logins.', 403);
+      if (!canManagePortalLogin(account, body?.role)) return fail('Only a Main Admin who manages users can create Admin, Sub-contractor, Manager, Staff or Payments logins.', 403);
       if (account.role !== 'admin') { delete body.pages; delete body.companyIds; delete body.permissions; delete body.adminPermissions; }
       if (account.role === 'subadmin' && !(scope && scope.driverIds.has(String(body?.driverId)))) return fail('You can only create logins for drivers in your companies.', 403);
       const r = String(body?.role || '').toLowerCase();
-      if (r === 'subadmin') {
+      if (r === 'subadmin' || r === 'subcontractor') {
         const known = new Set((await listDocs(env, 'companies')).map((c) => c.id));
         body.companyIds = (Array.isArray(body.companyIds) ? body.companyIds.map(String) : []).filter((x: string) => known.has(x));
       }
@@ -807,7 +807,7 @@ async function api(request: Request, env: Env): Promise<Response> {
       if (!fullControl) {
         const ownProfile = id === account.id;
         if (!ownProfile && (!target || !canManagePortalLogin(account, target.role) || (body?.role && String(body.role).toLowerCase() !== String(target.role).toLowerCase()))) {
-          return fail('Only a Main Admin who manages users can change Admin, Manager, Staff or Sub-Admin logins.', 403);
+          return fail('Only a Main Admin who manages users can change Admin, Sub-contractor, Manager, Staff or Payments logins.', 403);
         }
         if (account.role === 'subadmin' && !ownProfile && !(scope && scope.driverIds.has(String(target?.driverId)) && (!body?.driverId || scope.driverIds.has(String(body.driverId))))) {
           return fail('You can only change logins for drivers in your companies.', 403);
@@ -822,7 +822,7 @@ async function api(request: Request, env: Env): Promise<Response> {
           if (!others.length) return fail('Keep at least one active Main Admin who can manage users.', 409);
         }
       }
-      if (body?.role === 'subadmin' || (target?.role === 'subadmin' && Array.isArray(body?.companyIds))) {
+      if (['subadmin', 'subcontractor'].includes(String(body?.role)) || (['subadmin', 'subcontractor'].includes(String(target?.role)) && Array.isArray(body?.companyIds))) {
         const known = new Set((await listDocs(env, 'companies')).map((c) => c.id));
         if (Array.isArray(body.companyIds)) body.companyIds = body.companyIds.map(String).filter((x: string) => known.has(x));
       }
@@ -910,7 +910,7 @@ async function api(request: Request, env: Env): Promise<Response> {
       if (roleChanged || accessChanged) await securityAlert(env, id, `Access changed for ${saved?.name}`, `${account.name} changed ${saved?.name}'s ${roleChanged ? `role to ${roleLabel(String(saved?.role))}` : 'access'}.`, isElevated({ role: String(saved?.role) }) || isElevated({ role: String(existing.role) }));
     }
     if (collection === 'companies' && account.role === 'subadmin') {
-      await notify(env, await recipientsFor(env, { companyIds: [] }), { type: 'company_updated', title: `${account.name} updated ${saved?.name}`, body: `${account.name} (Sub-Admin) changed the details of ${saved?.name}.`, link: 'companies', companyIds: [id] });
+      await notify(env, await recipientsFor(env, { companyIds: [] }), { type: 'company_updated', title: `${account.name} updated ${saved?.name}`, body: `${account.name} (Admin) changed the details of ${saved?.name}.`, link: 'companies', companyIds: [id] });
     }
     const changes = collection === 'days'
       ? [{ field: 'records', from: (existing?.records || []).length, to: (saved?.records || []).length }]

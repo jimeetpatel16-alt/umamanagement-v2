@@ -1,14 +1,18 @@
 // Who can see and change what. Every rule here is enforced on the server for
 // every request - the website only hides what a user can't use.
 //
-// Roles
-//   admin     Main Admin. Several can exist. Optional limits via adminPermissions.
-//   manager   Sees everything except the change history; manages day-to-day work.
-//   staff     Only the pages an admin ticks for them (Settings → Access).
-//   subadmin  A subcontractor's admin. Sees and manages ONLY the companies
-//             assigned to them, and those companies' drivers, documents and records.
-//   driver    Their own profile, documents, routes and submissions.
-//   labour    Their own shifts and clock-in logs.
+// Roles, highest first (names shown in the app in brackets)
+//   admin         [Main Admin] Several can exist. Optional limits via adminPermissions.
+//   subadmin      [Admin] Sees and manages ONLY the companies assigned to them,
+//                 and those companies' drivers, documents and records.
+//   subcontractor [Sub-contractor] Read-only view of their companies' drivers,
+//                 documents, records and driver pay. Never charges. Uses the same
+//                 company scoping as an Admin, with a fixed set of view-only permissions.
+//   manager       [Manager] Sees everything except the change history; manages day-to-day work.
+//   staff         [Staff] Only the pages an admin ticks for them (Settings → Access).
+//   payments      [Payments] Only the payment sheets shared with them (routes-payments.ts).
+//   driver        [Driver] Their own profile, documents, routes and submissions.
+//   labour        [Labour] Their own shifts and clock-in logs.
 import type { AppEnv } from './env.js';
 
 export type Account = {
@@ -27,10 +31,14 @@ export type Account = {
   permissions: string[];
   adminPermissions: string[];
   subcontractorName: string;
+  /** The role as saved. Differs from `role` only for a Sub-contractor, who is checked as a scoped 'subadmin'. */
+  kind: string;
 };
 
-export const ELEVATED_ROLES = ['admin', 'manager', 'staff', 'subadmin'];
-export const ALL_ROLES = ['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour'];
+export const ELEVATED_ROLES = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments'];
+export const ALL_ROLES = ['admin', 'subadmin', 'subcontractor', 'manager', 'staff', 'payments', 'driver', 'labour'];
+/** Roles that are limited to the companies assigned to them. */
+export const COMPANY_SCOPED_ROLES = ['subadmin', 'subcontractor'];
 export const isElevated = (a: { role: string }) => ELEVATED_ROLES.includes(a.role);
 
 // Sub-Admin permissions (main admin ticks these per sub-admin)
@@ -44,7 +52,10 @@ export const SUBADMIN_PERMISSIONS: Record<string, string> = {
   'logins.manage': 'Create driver app logins',
   'companies.edit': 'Edit their companies\u2019 contact details',
   'reports.view': 'See reports and export them',
+  'records.view': 'See daily records and driver pay (read only)',
 };
+// What a Sub-contractor can do: look, never change.
+export const SUBCONTRACTOR_PERMISSIONS = ['drivers.view', 'records.view', 'reports.view'];
 export const SUBADMIN_DEFAULT_PERMISSIONS = Object.keys(SUBADMIN_PERMISSIONS).filter((p) => p !== 'companies.edit');
 
 // Main Admin permissions
@@ -56,10 +67,11 @@ export const ADMIN_PERMISSIONS: Record<string, string> = {
 export const ADMIN_DEFAULT_PERMISSIONS = Object.keys(ADMIN_PERMISSIONS);
 
 export function safeAccount(id: string, data: any): Account {
-  const role = String(data?.role || 'staff').trim().toLowerCase();
+  const kind = String(data?.role || 'staff').trim().toLowerCase();
+  const role = kind === 'subcontractor' ? 'subadmin' : kind;
   const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x)) : []);
   return {
-    id, role,
+    id, role, kind,
     name: String(data?.name || 'User'),
     mobile: String(data?.mobile || ''),
     email: String(data?.email || '').trim().toLowerCase(),
@@ -70,7 +82,8 @@ export function safeAccount(id: string, data: any): Account {
     companyId: data?.companyId || null,
     pages: Array.isArray(data?.pages) ? data.pages.map(String) : null,
     companyIds: role === 'subadmin' ? list(data?.companyIds) : [],
-    permissions: role === 'subadmin' ? (Array.isArray(data?.permissions) ? list(data.permissions).filter((p) => p in SUBADMIN_PERMISSIONS) : SUBADMIN_DEFAULT_PERMISSIONS) : [],
+    permissions: kind === 'subcontractor' ? SUBCONTRACTOR_PERMISSIONS.slice()
+      : role === 'subadmin' ? (Array.isArray(data?.permissions) ? list(data.permissions).filter((p) => p in SUBADMIN_PERMISSIONS) : SUBADMIN_DEFAULT_PERMISSIONS) : [],
     adminPermissions: role === 'admin' ? (Array.isArray(data?.adminPermissions) ? list(data.adminPermissions).filter((p) => p in ADMIN_PERMISSIONS) : ADMIN_DEFAULT_PERMISSIONS) : [],
     subcontractorName: String(data?.subcontractorName || ''),
   };
@@ -134,7 +147,7 @@ export function driverCompanyIds(driver: any): string[] {
   return Array.isArray(driver?.companyIds) ? driver.companyIds.map(String) : [];
 }
 
-/** A daily record belongs to one of the sub-admin's companies. */
+/** A daily record belongs to one of the admin's companies. */
 export function recordInScope(rec: any, scope: Scope) {
   if (rec?.companyId && scope.companyIds.has(String(rec.companyId))) return true;
   return scope.companyNames.has(norm(rec?.companyName));
@@ -145,14 +158,14 @@ export function companyRefInScope(data: any, scope: Scope) {
   return false;
 }
 
-/** Collections a sub-admin may read at all, and what they see in each. */
+/** Collections a admin may read at all, and what they see in each. */
 export function subadminVisible(collection: string, row: { id: string; data: any }, account: Account, scope: Scope): boolean {
   const d = row.data || {};
   switch (collection) {
     case 'companies': return scope.companyIds.has(row.id);
     case 'drivers': return can(account, 'drivers.view') && scope.driverIds.has(row.id);
-    case 'days': return can(account, 'records.manage') && Array.isArray(d.records) && d.records.some((r: any) => recordInScope(r, scope));
-    case 'driverSubmissions': return can(account, 'records.manage') && (companyRefInScope(d, scope) || (!d.companyId && !d.companyName && scope.driverIds.has(String(d.driverId))));
+    case 'days': return (can(account, 'records.manage') || can(account, 'records.view')) && Array.isArray(d.records) && d.records.some((r: any) => recordInScope(r, scope));
+    case 'driverSubmissions': return (can(account, 'records.manage') || can(account, 'records.view')) && (companyRefInScope(d, scope) || (!d.companyId && !d.companyName && scope.driverIds.has(String(d.driverId))));
     case 'deliveryBlocks': return companyRefInScope(d, scope);
     case 'driverAssignments': return scope.driverIds.has(String(d.driverId)) && (!d.companyId || scope.companyIds.has(String(d.companyId)));
     case 'routes': case 'routePhotos': return scope.driverIds.has(String(d.driverId));
@@ -163,7 +176,7 @@ export function subadminVisible(collection: string, row: { id: string; data: any
   }
 }
 
-/** What a sub-admin sees inside a visible document (other companies' records removed). */
+/** What a admin sees inside a visible document (other companies' records removed). */
 export function subadminView(collection: string, data: any, scope: Scope) {
   if (collection === 'days' && Array.isArray(data?.records)) return { ...data, records: data.records.filter((r: any) => recordInScope(r, scope)) };
   if (collection === 'drivers') return { ...data, companyIds: driverCompanyIds(data).filter((id) => scope.companyIds.has(id)) };
