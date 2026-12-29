@@ -1,5 +1,5 @@
 // Who can see and change what. Every rule here is enforced on the server for
-// every request — the website only hides what a user can't use.
+// every request - the website only hides what a user can't use.
 //
 // Roles
 //   admin     Main Admin. Several can exist. Optional limits via adminPermissions.
@@ -33,7 +33,7 @@ export const ELEVATED_ROLES = ['admin', 'manager', 'staff', 'subadmin'];
 export const ALL_ROLES = ['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour'];
 export const isElevated = (a: { role: string }) => ELEVATED_ROLES.includes(a.role);
 
-// ---- Sub-Admin permissions (main admin ticks these per sub-admin) -----------
+// Sub-Admin permissions (main admin ticks these per sub-admin)
 export const SUBADMIN_PERMISSIONS: Record<string, string> = {
   'drivers.view': 'See drivers in their companies',
   'drivers.manage': 'Add and edit drivers',
@@ -47,7 +47,7 @@ export const SUBADMIN_PERMISSIONS: Record<string, string> = {
 };
 export const SUBADMIN_DEFAULT_PERMISSIONS = Object.keys(SUBADMIN_PERMISSIONS).filter((p) => p !== 'companies.edit');
 
-// ---- Main Admin permissions -------------------------------------------------
+// Main Admin permissions
 export const ADMIN_PERMISSIONS: Record<string, string> = {
   'users.manage': 'Create and change user accounts and access',
   'settings.manage': 'Change business settings',
@@ -79,7 +79,7 @@ export function safeAccount(id: string, data: any): Account {
 export const can = (a: Account, permission: string) =>
   a.role === 'subadmin' ? a.permissions.includes(permission) : a.role === 'admin' ? (permission in ADMIN_PERMISSIONS ? a.adminPermissions.includes(permission) : true) : false;
 
-// ---- Staff page access (unchanged from the original app) -------------------
+// Staff page access (unchanged from the original app)
 export const STAFF_PAGES = ['dashboard', 'entry', 'records', 'drivers', 'companies', 'labour', 'rate-cards', 'labour-shifts', 'summary', 'payments',
   'driver-submissions', 'delivery-blocks', 'driver-assignments', 'driver-performance', 'routes', 'labour-logs', 'invoices', 'export'];
 export const STAFF_DEFAULT_PAGES = ['dashboard', 'entry', 'records'];
@@ -110,7 +110,7 @@ export function staffCanWrite(account: Account, collection: string) {
   return staffPages(account).some((p) => (STAFF_PAGE_WRITE[p] || []).includes(collection));
 }
 
-// ---- Sub-Admin scope: the companies and drivers they may see ---------------
+// Sub-Admin scope: the companies and drivers they may see
 export type Scope = { companyIds: Set<string>; companyNames: Set<string>; driverIds: Set<string>; driverNames: Set<string> };
 const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
 

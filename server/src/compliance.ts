@@ -2,7 +2,7 @@
 // which documents are needed, and when a driver counts as compliant.
 import type { AppEnv } from './env.js';
 
-// ---- Driver statuses -------------------------------------------------------------
+// Driver statuses
 export const STATUSES = {
   registration_started: 'Registration Started',
   documents_pending: 'Documents Pending',
@@ -31,7 +31,7 @@ export const ACTIONS: Record<string, { from: Status[]; to: Status; permission: s
   reinstate: { from: ['suspended'], to: 'approved', permission: 'onboarding.approve', label: 'Reinstated' },
 };
 
-// ---- Documents ---------------------------------------------------------------------
+// Documents
 export type DocType = { key: string; label: string; required: boolean; expiry: 'required' | 'optional' | 'none'; help?: string };
 export const DEFAULT_DOCUMENT_TYPES: DocType[] = [
   { key: 'drivers_licence', label: 'Driver\u2019s licence', required: true, expiry: 'required', help: 'Front and back, clearly readable.' },
@@ -69,7 +69,7 @@ export async function complianceSettings(env: AppEnv): Promise<ComplianceSetting
   };
 }
 
-// ---- Profile completeness ------------------------------------------------------------
+// Profile completeness
 export const PROFILE_SECTIONS = {
   personal: ['firstName', 'lastName', 'dateOfBirth'],
   contact: ['mobile', 'email', 'address.line1', 'address.suburb', 'address.state', 'address.postcode'],
@@ -152,7 +152,7 @@ export function draftStatus(r: Readiness): Status {
   return Object.keys(r.profileMissing).length ? 'registration_started' : 'documents_pending';
 }
 
-// ---- Uploaded files -------------------------------------------------------------------
+// Uploaded files
 export const MAX_DOC_BYTES = 10 * 1024 * 1024;
 /** Works out the real file type from its first bytes (never trusts the name or browser). */
 export function sniffFile(b: Uint8Array): { mime: string; ext: string } | null {

@@ -1,4 +1,4 @@
-// GET /api/activity — the activity log with filters.
+// GET /api/activity - the activity log with filters.
 // Main Admins see everything; Sub-Admins only activity for their companies
 // (and their own actions); Managers see everything except sign-in events of others.
 import type { AppEnv } from './env.js';

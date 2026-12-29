@@ -1,5 +1,5 @@
 // Email through SendGrid (SENDGRID_API_KEY + MAIL_FROM, a sender verified in
-// SendGrid). Without a key — local development and tests — emails are written
+// SendGrid). Without a key - local development and tests - emails are written
 // to .data/outbox.jsonl instead of being sent.
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';

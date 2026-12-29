@@ -1,5 +1,5 @@
 // Sub-Admins must never see or change another subcontractor's companies,
-// drivers, records or documents — checked directly against the API, the way an
+// drivers, records or documents - checked directly against the API, the way an
 // attacker would try it (not through the website). Runs on DynamoDB too.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

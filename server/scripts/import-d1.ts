@@ -2,7 +2,7 @@
 //
 // 1. On your computer (signed in to Cloudflare):
 //      cd worker && npx wrangler d1 export uma-management-v2 --remote --output d1-backup.sql
-// 2. Run this script with AWS access (AWS CloudShell is easiest — upload the file there):
+// 2. Run this script with AWS access (AWS CloudShell is easiest - upload the file there):
 //      DYNAMO_TABLE=<table> S3_BUCKET=<bucket> AWS_REGION=ap-southeast-2 \
 //        npm run import-d1 -- d1-backup.sql
 //    Add --dry-run to only count what would be copied.
@@ -21,7 +21,7 @@ import { makeMailer } from '../src/mail.js';
 type Value = string | number | null;
 export type Insert = { table: string; columns: string[]; values: Value[] };
 
-// ---- A small reader for the INSERT statements in a SQLite / D1 export -------
+// A small reader for the INSERT statements in a SQLite / D1 export
 export function parseInserts(sql: string): Insert[] {
   const out: Insert[] = [];
   let i = 0;
@@ -149,7 +149,7 @@ export async function importInserts(store: Store, inserts: Insert[], log = conso
   return { counts, skipped };
 }
 
-// ---- Command line -------------------------------------------------------------
+// Command line
 if (process.argv[1] && /import-d1\.(ts|js)$/.test(process.argv[1])) {
   const file = process.argv.slice(2).find((a) => !a.startsWith('--'));
   const dryRun = process.argv.includes('--dry-run');

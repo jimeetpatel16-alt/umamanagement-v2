@@ -40,7 +40,7 @@ export async function verifyPassword(password: string, stored: string | undefine
 // Spend about the same time when there is no account, so attackers can't tell.
 async function dummyWork() { if (scheme === 'pbkdf2') { await pbkdf2('x', Buffer.alloc(16), PBKDF2_ROUNDS, KEYLEN, 'sha256'); return; } await scrypt('x', Buffer.alloc(16), KEYLEN, { N, r: R, p: P, maxmem: 64 * 1024 * 1024 }); }
 
-// The original 4-digit PINs (PBKDF2-SHA256, 100k rounds) — kept for driver/labour logins.
+// The original 4-digit PINs (PBKDF2-SHA256, 100k rounds) - kept for driver/labour logins.
 export async function hashPin(pin: string) {
   const salt = randomBytes(16);
   const hash = await pbkdf2(pin, salt, 100000, 32, 'sha256');

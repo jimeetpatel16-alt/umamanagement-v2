@@ -39,7 +39,7 @@ export type AuthRow = {
 // Setting a password removes the old 4-digit PIN.
 const noPin = { pinHash: undefined, pinSalt: undefined };
 
-// ---- small helpers ----------------------------------------------------------
+// small helpers
 export const json = (value: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra } });
 export const fail = (message: string, status = 400, extra: Record<string, unknown> = {}) => json({ error: message, ...extra }, status);
@@ -80,7 +80,7 @@ export async function deleteLogin(env: AppEnv, staffId: string) {
   await deleteSessionsFor(env, staffId);
 }
 
-// ---- security settings (Settings → Security) --------------------------------
+// security settings (Settings → Security)
 export async function securitySettings(env: AppEnv) {
   const cfg = (await env.store.get('settings', 'config'))?.data?.security || {};
   const clamp = (v: unknown, lo: number, hi: number, d: number) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
@@ -93,7 +93,7 @@ export async function securitySettings(env: AppEnv) {
   };
 }
 
-// ---- tickets: short-lived steps of a sign-in (2FA, setup, invite, reset) ----
+// tickets: short-lived steps of a sign-in (2FA, setup, invite, reset)
 export async function issueTicket(env: AppEnv, staffId: string, purpose: string, ttlSeconds: number, extra: Record<string, unknown> = {}) {
   const token = randomToken(24);
   await env.store.put(TICKETS, sha256(token), { staffId, purpose, attempts: 0, ...extra }, { expiresAt: Math.floor(env.clock().getTime() / 1000) + ttlSeconds });
@@ -114,7 +114,7 @@ export async function bumpTicket(env: AppEnv, t: { id: string; attempts: number 
   return true;
 }
 
-// ---- sessions ---------------------------------------------------------------
+// sessions
 export type Session = { hash: string; staffId: string; role: string; createdAt: string; expiresAt: string; lastSeenAt: string };
 
 export async function createSession(request: Request, env: AppEnv, account: Account, extraBody: Record<string, unknown> = {}) {
@@ -179,7 +179,7 @@ export async function accountResponse(env: AppEnv, account: Account) {
   };
 }
 
-// ---- finding accounts by mobile, email or username ---------------------------
+// finding accounts by mobile, email or username
 async function findCandidates(env: AppEnv, identifier: string) {
   const id = String(identifier || '').trim();
   if (!id) return [];
@@ -316,7 +316,7 @@ function personalBits(profile: any) {
   return [profile?.name, ...(String(profile?.name || '').split(/\s+/)), profile?.mobile, normalizeMobile(profile?.mobile), String(profile?.email || '').split('@')[0], profile?.username].filter(Boolean);
 }
 
-// ---- routes -----------------------------------------------------------------
+// routes
 export async function authRoutes(request: Request, env: AppEnv, path: string, method: string): Promise<Response | null> {
   if (!path.startsWith('/api/auth/')) return null;
 
@@ -401,7 +401,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     return createSession(request, env, safeAccount(t.staffId, profile));
   }
 
-  // ---- first-time setup / invites ------------------------------------------
+  // first-time setup / invites
   if (path === '/api/auth/setup' && method === 'POST') {
     // Look at an invite or setup ticket: who it's for and what's still needed.
     const body = await jsonBody(request);
@@ -465,7 +465,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     return createSession(request, env, safeAccount(t.staffId, profile), { recoveryCodes: rec.codes });
   }
 
-  // ---- forgotten password -------------------------------------------------------
+  // forgotten password
   if (path === '/api/auth/reset/request' && method === 'POST') {
     const body = await jsonBody(request);
     const identifier = String(body?.identifier || '').slice(0, 120);
@@ -516,7 +516,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     return fail('That code is not right or has expired.', 401);
   }
 
-  // ---- signed-in account security -------------------------------------------
+  // signed-in account security
   if (path === '/api/auth/password' && method === 'POST') {
     const account = await currentAccount(request, env);
     if (!account) return fail('Sign in required.', 401);
@@ -551,7 +551,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
   return null;
 }
 
-// ---- admin actions on other users' logins (Settings → Users & Access) --------
+// admin actions on other users' logins (Settings → Users & Access)
 export async function userAdminRoutes(request: Request, env: AppEnv, path: string, method: string): Promise<Response | null> {
   const m = path.match(/^\/api\/users\/([^/]+)\/(invite|reset-2fa|unlock|sessions)$/);
   if (path === '/api/users/permissions' && method === 'GET') {

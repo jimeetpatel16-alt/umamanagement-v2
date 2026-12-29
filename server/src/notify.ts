@@ -111,7 +111,7 @@ export async function notify(env: AppEnv, recipients: Recipient[], n: Notice) {
   }
 }
 
-// ---- API ------------------------------------------------------------------------------
+// API
 import { currentAccount, fail, json, jsonBody } from './auth.js';
 
 export async function notificationRoutes(request: Request, env: AppEnv, path: string, method: string) {

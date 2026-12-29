@@ -26,7 +26,7 @@ const verifyLimiter = new RateLimiter(10, 60 * 60_000);
 const AU_STATES = ['NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT'];
 const VEHICLE_TYPES = ['Car', 'Van', 'Ute', 'Truck', 'Motorbike', 'Bicycle', 'Other'];
 
-// ---- helpers ------------------------------------------------------------------------
+// helpers
 async function addHistory(env: AppEnv, driverId: string, actor: Partial<Account> | null, entry: { kind: string; from?: string; to?: string; note?: string; documentId?: string; docType?: string; summary: string }) {
   const at = env.clock().toISOString();
   await env.store.put(historyCollection(driverId), `${at}_${uid().slice(0, 8)}`, {
@@ -89,7 +89,7 @@ export async function recheckCompliance(env: AppEnv, driverId: string, actor: Pa
   return driver;
 }
 
-// ---- profile fields a driver can fill in ---------------------------------------------
+// profile fields a driver can fill in
 const str = (v: unknown, n = 120) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 function validateProfile(section: string, data: any): { value?: Record<string, unknown>; error?: string } {
   if (!data || typeof data !== 'object') return { error: 'Missing details.' };
@@ -142,12 +142,12 @@ export async function sendVerifyCode(env: AppEnv, staffId: string, profile: any)
 
 function companyJoin(c: { id: string; data: any }) { return { id: c.id, name: String(c.data?.name || '') }; }
 
-// ---- routes ----------------------------------------------------------------------------
+// routes
 export async function onboardingRoutes(request: Request, env: AppEnv, path: string, method: string): Promise<Response | null> {
   if (!/^\/api\/(register|onboarding|documents)(\/|$)/.test(path)) return null;
   const settings = await complianceSettings(env);
 
-  // ---- public: who can register --------------------------------------------------------
+  // public: who can register
   if (path === '/api/register/options' && method === 'GET') {
     const code = String(new URL(request.url).searchParams.get('code') || '').trim();
     const companies = (await env.store.list('companies')).filter((c) => c.data?.active !== false && (c.data?.type || 'delivery') !== 'labour');
@@ -233,12 +233,12 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
     return json({ ok: true });
   }
 
-  // ---- everything below needs a signed-in user -------------------------------------
+  // everything below needs a signed-in user
   const account = await currentAccount(request, env);
   if (!account) return fail('Sign in required.', 401);
   const ip = clientIp(request);
 
-  // ---- the driver's own application --------------------------------------------------
+  // the driver's own application
   if (path === '/api/onboarding/me' && method === 'GET') {
     if (account.role !== 'driver' || !account.driverId) return fail('Only drivers have an onboarding application.', 403);
     return json(await driverPacket(env, account.driverId, settings, true));
@@ -269,7 +269,7 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
     return json({ ok: true, status: 'registration_submitted' });
   }
 
-  // ---- documents ----------------------------------------------------------------------
+  // documents
   if (path === '/api/documents/upload' && method === 'POST') {
     const q = new URL(request.url).searchParams;
     const driverId = account.role === 'driver' ? String(account.driverId || '') : String(q.get('driverId') || '');
@@ -430,7 +430,7 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
     });
   }
 
-  // ---- reviewers: applications and driver profiles ------------------------------------------
+  // reviewers: applications and driver profiles
   if (path === '/api/onboarding/applications' && method === 'GET') {
     if (!['admin', 'manager', 'subadmin', 'staff'].includes(account.role)) return fail('Not allowed.', 403);
     if (account.role === 'subadmin' && !can(account, 'drivers.view') && !can(account, 'onboarding.review')) return fail('Not allowed.', 403);

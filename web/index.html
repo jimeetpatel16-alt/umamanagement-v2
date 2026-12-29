@@ -1,15 +1,12 @@
 <!doctype html>
-<!-- Keep the intended premium light dashboard consistent even when the device/browser prefers dark mode. -->
 <html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0b4f5c">
+  <meta name="theme-color" content="#ffffff">
   <meta name="description" content="UMA Management operations dashboard">
   <title>UMA Management</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="preload" href="fonts/overpass-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
   <style>
     :root { box-sizing: border-box; }
@@ -35,7 +32,7 @@
   <div id="drawer-backdrop" class="hidden"></div>
   <nav id="mobilenav" class="hidden" aria-label="Mobile navigation"></nav>
   <div id="gate"></div>
-  <button id="aiFab" class="ai-fab" type="button" data-action="ai-help-open" aria-label="Ask AI" hidden><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" fill="currentColor"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" fill="currentColor"/></svg><span>Ask AI</span></button>
+  <button id="aiFab" class="ai-fab" type="button" data-action="ai-help-open" hidden>Ask AI</button>
   <div id="modal-root"></div>
   <div id="toasts" aria-live="polite" aria-atomic="true"></div>
   <script src="boot.js"></script>

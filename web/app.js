@@ -1,17 +1,14 @@
-/* ============================================================
-   Driver Payments — application logic
-   Single-page app: hash-routed views over a shared `state` object,
-   backed by the UMA Management server (Node.js on AWS) through the
-   Firestore-like shim below.
-   ============================================================ */
+// UMA Management web app.
+//
+// One page, routed by the URL hash. Every view renders from `state`, which is
+// loaded from the server through a small document API (see makeRemoteDbShim).
+// The server checks every permission again; what's hidden here is for tidiness.
 (function () {
   'use strict';
 
-  // ---------------------------------------------------------------
   // Every request to our own API carries the app header (the server refuses
   // changes without it, which blocks cross-site attacks). If the server says
   // the session has ended, go back to the sign-in screen.
-  // ---------------------------------------------------------------
   const nativeFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -29,74 +26,7 @@
     });
   };
 
-  // ---------------------------------------------------------------
-  // Local-fallback DB shim (same call surface as the real db capability,
-  // used only when claude.use('db') is unavailable — e.g. a local preview)
-  // ---------------------------------------------------------------
-  function makeLocalDbShim() {
-    const KEY = 'driverpay_local_db_v1';
-    function loadStore() {
-      try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { return {}; }
-    }
-    function saveStore(s) {
-      try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) {}
-    }
-    function getColl(store, path) {
-      if (!store[path]) store[path] = {};
-      return store[path];
-    }
-    function makeDocRef(path) {
-      const parts = path.split('/');
-      const collPath = parts.slice(0, -1).join('/');
-      const id = parts[parts.length - 1];
-      return {
-        id, path,
-        async get() {
-          const store = loadStore();
-          const coll = getColl(store, collPath);
-          const data = coll[id];
-          return { id, exists: data !== undefined, data: () => data };
-        },
-        async set(data) {
-          const store = loadStore();
-          const coll = getColl(store, collPath);
-          coll[id] = JSON.parse(JSON.stringify(data));
-          saveStore(store);
-        },
-        async update(data) {
-          const store = loadStore();
-          const coll = getColl(store, collPath);
-          coll[id] = Object.assign({}, coll[id] || {}, JSON.parse(JSON.stringify(data)));
-          saveStore(store);
-        },
-        async delete() {
-          const store = loadStore();
-          const coll = getColl(store, collPath);
-          delete coll[id];
-          saveStore(store);
-        },
-        collection(sub) { return makeCollRef(path + '/' + sub); },
-      };
-    }
-    function makeCollRef(path) {
-      return {
-        path,
-        doc(id) { return makeDocRef(path + '/' + (id || ('id' + Date.now() + Math.random().toString(36).slice(2)))); },
-        async add(data) { const ref = this.doc(); await ref.set(data); return ref; },
-        async get() {
-          const store = loadStore();
-          const coll = getColl(store, path);
-          return { docs: Object.entries(coll).map(([id, data]) => ({ id, exists: true, data: () => data })) };
-        },
-        where() { return this; }, orderBy() { return this; }, limit() { return this; },
-      };
-    }
-    return { doc: makeDocRef, collection: makeCollRef };
-  }
-
-  // ---------------------------------------------------------------
   // State
-  // ---------------------------------------------------------------
   const DEFAULT_SETTINGS = {
     businessName: 'UMA Management',
     prefixFormat: 'PAY-{NUMBER}',
@@ -114,7 +44,7 @@
     nightShiftStart: '18:00',
     nightShiftEnd: '06:00',
     publicHolidays: [], // ['2026-12-25', ...] — managed on the Settings page
-    // Delivery Performance — Start Work/Finish Work submission settings.
+    // Delivery Performance - Start Work/Finish Work submission settings.
     submissionPrefixFormat: 'SUB-{NUMBER}',
     nextSubmissionNumber: 1,
     screenshotRequired: false,
@@ -130,7 +60,6 @@
     db: null,
     downloads: null,
     sample: null,
-    usingFallback: true,
     remoteDb: false,
     accountSetupRequired: false,
     staff: [],
@@ -150,7 +79,7 @@
     bulkPicStatus: '',
     bulkError: '',
     driverSubmissions: [],
-    // Labour roster — simple name/mobile/type/company roster with its own
+    // Labour roster - simple name/mobile/type/company roster with its own
     // mobile-number login, kept deliberately separate from Drivers (which
     // stays parcel/block-based, untouched).
     labour: [],
@@ -158,13 +87,13 @@
     labourLogs: [],
     invoices: [],
     // Versioned, effective-dated rate tiers per company + labour category
-    // (see resolveRateCard()) — each doc is one immutable "version"; adding
+    // (see resolveRateCard()) - each doc is one immutable "version"; adding
     // a new one is how a rate change is recorded, which doubles as the rate
     // history/audit trail the Rate Cards page shows.
     rateCards: [],
     // Append-only record of manual pay/bill overrides (see 'labour-log-override').
     auditLog: [],
-    // Delivery Performance — named routes/zones a driver can be assigned to,
+    // Delivery Performance - named routes/zones a driver can be assigned to,
     // and the day-by-day assignment linking a driver to one for a given date.
     deliveryBlocks: [],
     driverAssignments: [],
@@ -215,9 +144,7 @@
     }
   }
 
-  // ---------------------------------------------------------------
   // Helpers
-  // ---------------------------------------------------------------
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
@@ -235,7 +162,7 @@
     if (!dateStr) return '';
     const [y, m, d] = dateStr.split('-').map(Number);
     const dt = new Date(y, m - 1, d);
-    return dt.toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+    return dt.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   }
   function genId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
   function companyByName(name) { return state.companies.find((c) => c.name === name); }
@@ -268,7 +195,7 @@
   }
   // Rendering thousands of table rows on every keystroke/checkbox click (each
   // re-renders the whole view) is the main thing that makes this app feel
-  // slow once a business has months of history — capRows() caps what actually
+  // slow once a business has months of history - capRows() caps what actually
   // gets built into HTML while still reporting the true total, so a page with
   // no narrowing filter applied stays fast; adding a date/status/driver filter
   // (which is what these pages already have) narrows below the cap.
@@ -286,10 +213,10 @@
   function activeCompanies() { return state.companies.filter((c) => c.active !== false); }
   // Daily Entry / Bulk Add / Driver Submissions only ever deal with delivery
   // work, so their company pickers are scoped to "Delivery Contract" type
-  // companies — a "Labour" type company never shows up there.
+  // companies - a "Labour" type company never shows up there.
   function activeDeliveryCompanies() { return state.companies.filter((c) => c.active !== false && (c.type || 'delivery') === 'delivery'); }
   function driverByName(name) { return state.drivers.find((d) => d.name === name); }
-  // Case/whitespace-insensitive lookup — used when a driver's name is typed freehand
+  // Case/whitespace-insensitive lookup - used when a driver's name is typed freehand
   // (Daily Entry, Record edit) so "john" matches an existing "John" instead of
   // quietly creating a duplicate driver.
   function driverByNameLoose(name) {
@@ -298,8 +225,8 @@
     return state.drivers.find((d) => d.name.trim().toLowerCase() === n) || null;
   }
 
-  // Remote Cloudflare D1 adapter. It preserves the Firestore-like db surface
-  // used by the existing application, while storing documents centrally.
+  // Talks to /api/data. Same shape as the Firestore-style calls the views use
+  // (collection().get(), doc().set() and so on), so the views don't care.
   function makeRemoteDbShim() {
     async function request(path, options) {
       const response = await fetch(path, Object.assign({
@@ -354,36 +281,18 @@
     };
   }
 
-  // ---------------------------------------------------------------
   // DB access
-  // ---------------------------------------------------------------
   async function initDb() {
-    let db = null, dl = null, sm = null;
-    // Prefer the shared server (AWS) whenever it is available. Never
-    // silently fall back if its health check advertises D1 but subsequently fails.
+    state.db = null;
+    state.remoteDb = false;
     try {
       const response = await fetch('/api/health', { credentials: 'same-origin', cache: 'no-store' });
-      if (response.ok) {
-        const health = await response.json();
-        if (health && (health.shared === true || (health.storage === 'd1' && health.service === 'UMA Management Shared D1'))) {
-          db = makeRemoteDbShim();
-          state.remoteDb = true;
-          state.usingFallback = false;
-        }
+      const health = response.ok ? await response.json() : null;
+      if (health && health.shared === true) {
+        state.db = makeRemoteDbShim();
+        state.remoteDb = true;
       }
-    } catch (e) { /* offline */ }
-    // On the real website the shared server is the only source of truth: never fall back to a copy in this browser.
-    if (!db && /^https?:$/.test(location.protocol)) { state.db = null; state.remoteDb = false; state.usingFallback = false; return; }
-    if (!db) {
-      try { db = window.claude && window.claude.use ? await window.claude.use('db') : null; } catch (e) { db = null; }
-      if (!db) { db = makeLocalDbShim(); state.usingFallback = true; state.remoteDb = false; }
-      else { state.usingFallback = false; state.remoteDb = false; }
-    }
-    try { dl = window.claude && window.claude.use ? await window.claude.use('downloads') : null; } catch (e) { dl = null; }
-    try { sm = window.claude && window.claude.use ? await window.claude.use('sample') : null; } catch (e) { sm = null; }
-    state.db = db;
-    state.downloads = dl;
-    state.sample = sm;
+    } catch (e) { /* offline: boot() shows the "can't reach the server" screen */ }
   }
   async function loadSettings() {
     const snap = await state.db.doc('settings/config').get();
@@ -490,11 +399,9 @@
     await saveSettings({ nextBlockNumber: num + 1 });
     return ref;
   }
-  // ---------------------------------------------------------------
-  // Mobile-number login helpers — every account (admin/staff/manager/driver/
+  // Mobile-number login helpers - every account (admin/staff/manager/driver/
   // labour) lives in the `staff` collection and logs in with its mobile
   // number + PIN, so a mobile number must be unique across every role.
-  // ---------------------------------------------------------------
   // Canonicalise Australian mobile numbers so the same account is found
   // whether a user types 04xx xxx xxx, +61 4xx xxx xxx, or 4xx xxx xxx.
   // Existing stored values are not rewritten; comparison happens on the fly.
@@ -514,9 +421,7 @@
     return state.staff.some((s) => s.id !== excludeStaffId && normalizeMobile(s.mobile) === norm);
   }
 
-  // ---------------------------------------------------------------
   // Toasts & modal
-  // ---------------------------------------------------------------
   function toast(msg, type) {
     const box = document.getElementById('toasts');
     const el = document.createElement('div');
@@ -536,7 +441,7 @@
     return new Promise((resolve) => {
       openModal(`
         <div class="modal-head"><h3>${esc(opts.title || 'Please confirm')}</h3></div>
-        <p style="margin-bottom:18px;color:var(--ink-muted);">${message}</p>
+        <p style="margin-bottom:18px;color:var(--ink-2);">${message}</p>
         <div style="display:flex;gap:10px;justify-content:flex-end;">
           <button class="btn" data-action="confirm-no">Cancel</button>
           <button class="btn ${opts.danger ? 'btn-danger' : 'btn-primary'}" data-action="confirm-yes">${esc(opts.okLabel || 'Confirm')}</button>
@@ -551,46 +456,44 @@
     });
   }
 
-  // ---------------------------------------------------------------
   // Navigation
-  // ---------------------------------------------------------------
   // `roles` is an explicit allowlist of session roles that may see/use this
-  // route — replaces the old `adminOnly` boolean so both the sidebar link
+  // route - replaces the old `adminOnly` boolean so both the sidebar link
   // AND direct hash navigation (see renderView below) are governed by the
   // same data, for every role including 'driver' and 'labour'.
   const NAV = [
-    { id: 'dashboard', label: 'Dashboard', mono: 'DB', roles: ['admin', 'manager', 'staff', 'subadmin'] },
-    { id: 'entry', label: 'Daily Entry', mono: 'EN', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
-    { id: 'records', label: 'Records', mono: 'RC', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
-    { id: 'applications', label: 'Driver Onboarding', mono: 'OB', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
-    { id: 'documents', label: 'Documents', mono: 'DO', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
-    { id: 'driver-review', label: 'Driver', mono: 'DV', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view', hidden: true },
-    { id: 'drivers', label: 'Drivers', mono: 'DR', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
-    { id: 'companies', label: 'Companies', mono: 'CO', roles: ['admin', 'manager', 'subadmin'] },
-    { id: 'labour', label: 'Labour', mono: 'LB', roles: ['admin', 'manager'] },
-    { id: 'rate-cards', label: 'Rate Cards', mono: 'RT', roles: ['admin', 'manager'] },
-    { id: 'labour-shifts', label: 'Labour Shifts', mono: 'SH', roles: ['admin', 'manager'] },
-    { id: 'summary', label: 'Driver Summary', mono: 'SU', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
-    { id: 'payments', label: 'Payments', mono: 'PA', roles: ['admin', 'manager', 'staff'] },
-    { id: 'driver-submissions', label: 'Driver Submissions', mono: 'DS', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
-    { id: 'delivery-blocks', label: 'Delivery Blocks', mono: 'BK', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
-    { id: 'driver-assignments', label: 'Driver Assignments', mono: 'AS', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
-    { id: 'driver-performance', label: 'Driver Performance', mono: 'DP', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
-    { id: 'routes', label: 'Routes', mono: 'RO', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
-    { id: 'labour-logs', label: 'Labour Logs', mono: 'LL', roles: ['admin', 'manager'] },
-    { id: 'invoices', label: 'Invoices', mono: 'IV', roles: ['admin', 'manager'] },
-    { id: 'export', label: 'Excel Export', mono: 'XL', roles: ['admin', 'manager', 'staff'] },
-    { id: 'activity', label: 'Activity Log', mono: 'AL', roles: ['admin', 'manager', 'subadmin'] },
-    { id: 'users', label: 'Users & Access', mono: 'UA', roles: ['admin'], perm: 'users.manage' },
-    { id: 'settings', label: 'Settings', mono: 'ST', roles: ['admin'], perm: 'settings.manage' },
-    { id: 'onboarding', label: 'My Application', mono: 'MA', roles: ['driver'] },
-    { id: 'driver-route', label: 'Route', mono: 'RT', roles: ['driver'] },
-    { id: 'driver-submit', label: "Today's Deliveries", mono: 'DD', roles: ['driver'] },
-    { id: 'driver-my-history', label: 'My Submissions', mono: 'MS', roles: ['driver'] },
-    { id: 'labour-log', label: 'Today', mono: 'LW', roles: ['labour'] },
-    { id: 'labour-my-shifts', label: 'My Shifts', mono: 'US', roles: ['labour'] },
-    { id: 'labour-my-history', label: 'My Logs', mono: 'ML', roles: ['labour'] },
-    { id: 'account', label: 'My Account', mono: 'ME', roles: ['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour'], hidden: true },
+    { id: 'dashboard', group: 'Day to day', label: 'Dashboard', roles: ['admin', 'manager', 'staff', 'subadmin'] },
+    { id: 'entry', group: 'Day to day', label: 'Daily entry', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
+    { id: 'records', group: 'Day to day', label: 'Records', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
+    { id: 'routes', group: 'Day to day', label: 'Routes', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'export', group: 'Day to day', label: 'Excel export', roles: ['admin', 'manager', 'staff'] },
+    { id: 'drivers', group: 'Drivers', label: 'Drivers', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'applications', group: 'Drivers', label: 'Onboarding', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'documents', group: 'Drivers', label: 'Documents', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'driver-review', group: 'Drivers', label: 'Driver', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view', hidden: true },
+    { id: 'driver-submissions', group: 'Drivers', label: 'Submissions', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'delivery-blocks', group: 'Drivers', label: 'Delivery blocks', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'driver-assignments', group: 'Drivers', label: 'Assignments', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'driver-performance', group: 'Drivers', label: 'Performance', roles: ['admin', 'manager', 'subadmin'], perm: 'records.manage' },
+    { id: 'labour', group: 'Labour', label: 'Labour', roles: ['admin', 'manager'] },
+    { id: 'labour-shifts', group: 'Labour', label: 'Shifts', roles: ['admin', 'manager'] },
+    { id: 'labour-logs', group: 'Labour', label: 'Labour logs', roles: ['admin', 'manager'] },
+    { id: 'rate-cards', group: 'Money', label: 'Rate cards', roles: ['admin', 'manager'] },
+    { id: 'summary', group: 'Money', label: 'Driver summary', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
+    { id: 'payments', group: 'Money', label: 'Payments', roles: ['admin', 'manager', 'staff'] },
+    { id: 'invoices', group: 'Money', label: 'Invoices', roles: ['admin', 'manager'] },
+    { id: 'companies', group: 'Admin', label: 'Companies', roles: ['admin', 'manager', 'subadmin'] },
+    { id: 'activity', group: 'Admin', label: 'Activity log', roles: ['admin', 'manager', 'subadmin'] },
+    { id: 'users', group: 'Admin', label: 'Users and access', roles: ['admin'], perm: 'users.manage' },
+    { id: 'settings', group: 'Admin', label: 'Settings', roles: ['admin'], perm: 'settings.manage' },
+    { id: 'onboarding', label: 'My application', roles: ['driver'] },
+    { id: 'driver-route', label: 'Route', roles: ['driver'] },
+    { id: 'driver-submit', label: "Today's deliveries", roles: ['driver'] },
+    { id: 'driver-my-history', label: 'My submissions', roles: ['driver'] },
+    { id: 'labour-log', label: 'Today', roles: ['labour'] },
+    { id: 'labour-my-shifts', label: 'My shifts', roles: ['labour'] },
+    { id: 'labour-my-history', label: 'My logs', roles: ['labour'] },
+    { id: 'account', label: 'My account', roles: ['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour'], hidden: true },
   ];
 
   function isAdmin() { return state.session && state.session.role === 'admin'; }
@@ -599,12 +502,9 @@
   function isAdminOrManager() { return isAdmin() || isManager(); }
   function currentDriverId() { return state.session ? state.session.driverId || null : null; }
   function currentLabourId() { return state.session ? state.session.labourId || null : null; }
-  // Data-driven route guard — used by both the sidebar (navHtml) and direct
-  // hash navigation (renderView), so a role can never reach a page by typing
-  // a hash even though the link was hidden for them. This is still UI-level
-  // only (no server-side rule enforcement is possible on this platform).
-  // Pages Admin can give a Staff login (Settings -> Access). Staff without a
-  // saved list get the starter set. The server enforces the same list.
+  // Which pages a role can open. Used for the menu and for typed-in URLs.
+  // Staff only get the pages an admin ticked for them (Settings > Access),
+  // or the starter set if nothing has been saved. The server checks the same list.
   const STAFF_PAGES = ['dashboard', 'entry', 'records', 'drivers', 'companies', 'labour', 'rate-cards', 'labour-shifts', 'summary', 'payments',
     'driver-submissions', 'delivery-blocks', 'driver-assignments', 'driver-performance', 'routes', 'labour-logs', 'invoices', 'export'];
   const STAFF_DEFAULT_PAGES = ['dashboard', 'entry', 'records'];
@@ -632,28 +532,39 @@
   function navHtml() {
     const role = state.session ? state.session.role : null;
     const current = String(state.route || '').split('/')[0];
-    return NAV.filter((n) => !n.hidden && roleAllowed(n.id, role)).map((n) => `
-      <button class="nav-link ${current === n.id || (current === 'driver-review' && n.id === 'applications') ? 'active' : ''}" data-action="nav" data-route="${n.id}">
-        <span class="ic tnum" style="font-size:.62rem;font-weight:800;">${n.mono}</span>${esc(n.id === 'onboarding' && driverCanWork() ? 'My Profile & Documents' : n.label)}
-      </button>
-    `).join('');
+    const link = (n) => {
+      const active = current === n.id || (current === 'driver-review' && n.id === 'applications');
+      const label = n.id === 'onboarding' && driverCanWork() ? 'My profile and documents' : n.label;
+      return `<button class="nav-link${active ? ' active' : ''}" data-action="nav" data-route="${n.id}"${active ? ' aria-current="page"' : ''}>${esc(label)}</button>`;
+    };
+    const items = NAV.filter((n) => !n.hidden && roleAllowed(n.id, role));
+    // Drivers and labour only see a handful of pages, so they get a flat list.
+    if (!items.some((n) => n.group)) return items.map(link).join('');
+    const groups = [];
+    for (const n of items) {
+      const name = n.group || '';
+      let g = groups.find((x) => x.name === name);
+      if (!g) groups.push(g = { name, items: [] });
+      g.items.push(n);
+    }
+    return groups.map((g) => `<div class="nav-group">${g.name && groups.length > 1 ? `<div class="nav-group-title">${esc(g.name)}</div>` : ''}${g.items.map(link).join('')}</div>`).join('');
   }
 
   function renderSidebar() {
     const sb = document.getElementById('sidebar');
     sb.innerHTML = `
-      <div class="brand"><div class="brand-mark">UM</div><div class="brand-text">${esc(state.settings.businessName || 'UMA Management')}<small>Operations</small></div>${state.session ? bellButton('bell-side') : ''}</div>
+      <div class="brand"><div class="brand-mark">UM</div><div class="brand-text">${esc(state.settings.businessName || 'UMA Management')}</div>${state.session ? bellButton('bell-side') : ''}</div>
       ${navHtml()}
-      ${state.session ? `<button class="nav-link nav-ai" data-action="ai-help-open"><span class="ic" aria-hidden="true">✦</span>Ask AI</button>` : ''}
+      ${state.session ? `<button class="nav-link nav-ai" data-action="ai-help-open">Ask AI</button>` : ''}
       <div id="staffbox">
         <button class="staffbox-me" data-action="nav" data-route="account" title="My account">
           <span class="avatar">${esc((state.session && state.session.name || '?').slice(0, 2).toUpperCase())}</span>
           <span class="who">
             <span class="name">${esc(state.session ? state.session.name : '')}</span>
-            <span class="role">${esc(state.session ? roleLabel(state.session.role) + (state.session.subcontractorName ? ' · ' + state.session.subcontractorName : '') : '')}</span>
+            <span class="role">${esc(state.session ? roleLabel(state.session.role) + (state.session.subcontractorName ? ', ' + state.session.subcontractorName : '') : '')}</span>
           </span>
         </button>
-        <button data-action="switch-user" title="Sign out" aria-label="Sign out">⏻</button>
+        <button data-action="switch-user">Sign out</button>
       </div>
     `;
     const mn = document.getElementById('mobilenav');
@@ -671,9 +582,7 @@
     document.getElementById('drawer-backdrop').classList.add('hidden');
   }
 
-  // ---------------------------------------------------------------
   // View: Dashboard
-  // ---------------------------------------------------------------
   function rangeStats(fromStr, toStr) {
     let jobs = 0, car = 0, van = 0, other = 0, pay = 0, driversSet = new Set();
     state.days.forEach((day) => {
@@ -738,7 +647,7 @@
     `;
   }
   // Success rate is always delivered / attempted (delivered+failed), never
-  // delivered / (delivered+failed+pending) — an in-progress shift has no
+  // delivered / (delivered+failed+pending) - an in-progress shift has no
   // attempted count yet, so it's excluded from these stats entirely.
   function successRatePct(delivered, attempted) {
     const a = Number(attempted) || 0;
@@ -783,7 +692,7 @@
       const d = new Date(); d.setDate(d.getDate() - i);
       const ds = toDateStr(d);
       const bs = rangeStats(ds, ds);
-      bars.push({ label: d.toLocaleDateString(undefined, { weekday: 'short' }), pay: bs.pay, isToday: i === 0 });
+      bars.push({ label: d.toLocaleDateString('en-AU', { weekday: 'short' }), pay: bs.pay, isToday: i === 0 });
     }
     const maxPay = Math.max(1, ...bars.map((b) => b.pay));
     const fmtMoneyShort = (n) => { n = Number(n) || 0; return Math.abs(n) >= 1000 ? `$${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : `$${Math.round(n)}`; };
@@ -814,7 +723,7 @@
       <section class="kpi">
         <div class="eyebrow">Total pay</div>
         <div class="kpi-value tnum">${fmtMoney(s.pay)}</div>
-        <div class="kpi-meta tnum">${s.jobs} block${s.jobs === 1 ? '' : 's'} · ${s.car} car · ${s.van} van · ${s.drivers} driver${s.drivers === 1 ? '' : 's'}</div>
+        <div class="kpi-meta tnum">${s.jobs} block${s.jobs === 1 ? '' : 's'} (${s.car} car, ${s.van} van) by ${s.drivers} driver${s.drivers === 1 ? '' : 's'}</div>
       </section>
 
       <div class="section-title"><h2>By company</h2></div>
@@ -835,25 +744,22 @@
           ${bars.map((b) => `<div class="bar-col" aria-hidden="true"><div class="bar-val tnum">${fmtMoneyShort(b.pay)}</div><div class="bar${b.isToday ? ' is-today' : ''}" style="height:${Math.max(3, Math.round((b.pay / maxPay) * 100))}%"></div><div class="bar-label">${esc(b.label)}</div></div>`).join('')}
         </div>
       </div>
-      ${state.usingFallback ? `<p class="helptext" style="margin-top:16px;">Local preview mode — this browser isn't connected to the shared database, so data here is only stored on this device.</p>` : ''}
     `;
   }
 
-  // ---------------------------------------------------------------
   // View: Daily Entry
-  // ---------------------------------------------------------------
   function blankEntryRow() {
     const firstCompany = activeDeliveryCompanies()[0];
     return { id: genId(), _new: true, block: '', driverName: '', vehicle: 'Car', companyName: firstCompany ? firstCompany.name : '', parcels: 0, bonus: 0, adjustment: 0, notes: '' };
   }
   function loadEntryRowsForDate() {
-    // Daily Entry is always a single fresh row for adding ONE new record — it
+    // Daily Entry is always a single fresh row for adding ONE new record - it
     // never reloads what's already saved for the date (that cluttered the
     // screen with every existing record as an editable row). To view, edit or
     // remove existing records, use the Records page instead.
     state.entryRows = [blankEntryRow()];
   }
-  // <datalist> options for the free-text driver-name field — offers existing
+  // <datalist> options for the free-text driver-name field - offers existing
   // drivers as type-ahead suggestions without forcing an exact dropdown pick,
   // so a name that isn't in the list yet is simply created on save.
   function driverDatalistOptions() {
@@ -900,7 +806,7 @@
     });
   }
 
-  // Shared save path for both Single Entry and Bulk Add — resolves each row's
+  // Shared save path for one-at-a-time and pasted lists: resolves each row's
   // freehand driver name (reusing an existing driver regardless of case, or
   // quietly creating a new one), warns about likely duplicates, then commits
   // every row into the day's records. Returns the number of rows saved, or
@@ -983,10 +889,10 @@
         <div class="entry-rows">${rowHtml}</div>
         <datalist id="driverNamesList">${driverDatalistOptions()}</datalist>
         <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;">
-          <button class="btn btn-primary" data-action="entry-save-all" style="margin-left:auto;">Save Entry</button>
+          <button class="btn btn-primary" data-action="entry-save-all" style="margin-left:auto;">Save record</button>
         </div>
       </div>
-      <p class="helptext" style="margin-top:10px;">Pay is calculated automatically from the Company and Vehicle you pick (every company can set a different rate per vehicle) — a Fixed-rate company pays per block, a Per-Parcel company multiplies its rate by the Parcels you enter. Just type the driver's name — pick a suggestion if they've worked before, or type a new name and they're added automatically when you save. Override pay with Bonus or Adjustment; a payment reference is added automatically when you save.</p>
+      <p class="helptext" style="margin-top:10px;">Pay comes from the company's rate for that vehicle: fixed-rate companies pay per block, per-parcel companies pay for each parcel. Start typing a driver's name to pick them, or type a new name to add them. Use Bonus or Adjustment to change the pay for this record.</p>
     `;
   }
 
@@ -1015,7 +921,7 @@
         ${row._pic ? `<div class="pic-check ${row._issues && row._issues.length ? 'warn' : 'ok'}">
           ${row._snippet ? `<img src="${row._snippet}" alt="This row in the picture">` : ''}
           <div class="pic-notes">
-            ${row._issues && row._issues.length ? row._issues.map((t) => `<div>⚠ ${esc(t)}</div>`).join('') + `<button type="button" class="btn btn-sm" data-action="bulk-pic-ok" data-row="${row.id}">Looks right</button>` : `<div>✓ ${row._checked ? `Read the same ${row._reads >= 3 ? 'three times' : 'twice'}` : 'Checked'}</div>`}
+            ${row._issues && row._issues.length ? row._issues.map((t) => `<div>${esc(t)}</div>`).join('') + `<button type="button" class="btn btn-sm" data-action="bulk-pic-ok" data-row="${row.id}">Looks right</button>` : `<div>✓ ${row._checked ? `Read the same ${row._reads >= 3 ? 'three times' : 'twice'}` : 'Checked'}</div>`}
             ${row._newDriver ? `<div class="pic-new">New driver — will be added to Drivers when saved</div>` : ''}
           </div>
         </div>` : ''}`;
@@ -1029,13 +935,13 @@
           </div>
           <div style="width:34px;flex-shrink:0;"></div>
         </div>
-        ${rows.some((r) => r._pic) ? (() => { const pic = rows.filter((r) => r._pic); const bad = pic.filter((r) => r._issues && r._issues.length).length; return `<p class="pic-summary ${bad ? 'warn' : 'ok'}">${bad ? `⚠ ${bad} of ${pic.length} rows from the picture need a quick check (highlighted below). Fix the box, then tap <b>Looks right</b>.` : `✓ All ${pic.length} rows from the picture checked. Total parcels: ${pic.reduce((s, r) => s + (Number(r.parcels) || 0), 0)}.`}</p>`; })() : ''}
+        ${rows.some((r) => r._pic) ? (() => { const pic = rows.filter((r) => r._pic); const bad = pic.filter((r) => r._issues && r._issues.length).length; return `<p class="pic-summary ${bad ? 'warn' : 'ok'}">${bad ? `${bad} of ${pic.length} rows from the photo need checking (highlighted below). Fix the value, then tap <b>Looks right</b>.` : `All ${pic.length} rows from the photo checked. Total parcels: ${pic.reduce((s, r) => s + (Number(r.parcels) || 0), 0)}.`}</p>`; })() : ''}
         ${rows.length > 1 ? `<div class="bulk-all">Set for all rows: <select data-onchange="bulk-all" data-field="companyName"><option value="">Company…</option>${activeDeliveryCompanies().map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')}</select> <select data-onchange="bulk-all" data-field="vehicle"><option value="">Vehicle…</option>${VEHICLES.map((v) => `<option>${v}</option>`).join('')}</select></div>` : ''}
-        ${rows.length ? `<div class="entry-rows">${rowsHtml}</div>` : `<div class="empty-state"><p>No rows parsed yet — add one manually or try parsing again.</p></div>`}
+        ${rows.length ? `<div class="entry-rows">${rowsHtml}</div>` : `<div class="empty-state"><p>No rows yet. Add one by hand or read the list again.</p></div>`}
         <datalist id="driverNamesList">${driverDatalistOptions()}</datalist>
         <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;">
           <button class="btn btn-sm" data-action="bulk-add-row">+ Add a row</button>
-          <button class="btn btn-primary" data-action="bulk-save-all" style="margin-left:auto;" ${rows.length && !rows.some((r) => r._pic && r._issues && r._issues.length) ? '' : 'disabled'} title="${rows.some((r) => r._pic && r._issues && r._issues.length) ? 'Check the highlighted rows first' : ''}">Save All (${rows.length})</button>
+          <button class="btn btn-primary" data-action="bulk-save-all" style="margin-left:auto;" ${rows.length && !rows.some((r) => r._pic && r._issues && r._issues.length) ? '' : 'disabled'} title="${rows.some((r) => r._pic && r._issues && r._issues.length) ? 'Check the highlighted rows first' : ''}">Save all ${rows.length}</button>
         </div>
       </div>
     `;
@@ -1048,13 +954,13 @@
         <label class="field-label" for="bulkTextArea">Paste daily notes or copy rows directly from Excel</label>
         <textarea id="bulkTextArea" rows="5" placeholder="e.g. Ravi block 1 Amazon Car 5 parcels bonus 10&#10;Honey block 2 Amazon Van&#10;&#10;Or paste a table with columns: Driver, Block, Vehicle, Company, Parcels, Bonus, Adjustment, Notes" data-onchange="bulk-text-change" style="width:100%;margin-top:6px;resize:vertical;">${esc(state.bulkText)}</textarea>
         <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;align-items:center;">
-          <button class="btn btn-primary" data-action="bulk-parse" ${state.bulkBusy || !state.bulkText.trim() ? 'disabled' : ''}>${state.bulkBusy ? 'Processing…' : '✨ Smart Parse'}</button>
-          <label class="btn ${state.bulkBusy ? 'disabled' : ''}">📷 Add from picture<input type="file" accept="image/*" multiple data-onchange="bulk-picture" hidden ${state.bulkBusy ? 'disabled' : ''}></label>
+          <button class="btn btn-primary" data-action="bulk-parse" ${state.bulkBusy || !state.bulkText.trim() ? 'disabled' : ''}>${state.bulkBusy ? 'Reading…' : 'Read the list'}</button>
+          <label class="btn ${state.bulkBusy ? 'disabled' : ''}">Add from a photo<input type="file" accept="image/*" multiple data-onchange="bulk-picture" hidden ${state.bulkBusy ? 'disabled' : ''}></label>
           ${state.bulkRows !== null ? `<button class="btn btn-sm" data-action="bulk-discard">Discard</button>` : ''}
           ${state.bulkPicStatus ? `<span class="helptext">${esc(state.bulkPicStatus)}</span>` : ''}
-          ${state.bulkError ? `<span style="color:var(--danger);font-size:0.85rem;">${esc(state.bulkError)}</span>` : ''}
+          ${state.bulkError ? `<span style="color:var(--red);font-size:0.85rem;">${esc(state.bulkError)}</span>` : ''}
         </div>
-        <p class="helptext" style="margin-top:10px;">Paste one driver per line, or paste a tab-separated table copied from Excel. Smart Parse works on this local website without an API key; if an AI provider is available in the host environment, it will be used first. Review every row and confirm the company, block, vehicle and amounts before saving. The selected date above applies to every row in this batch.</p>
+        <p class="helptext" style="margin-top:10px;">Paste one driver per line, or a table copied from Excel. Check each row's company, block, vehicle and amounts before saving. Every row is saved against the date above.</p>
       </div>
       ${rows !== null ? renderBulkReviewGrid() : ''}
     `;
@@ -1063,10 +969,9 @@
   function viewEntry() {
     if (!activeDeliveryCompanies().length) {
       return `
-        <div class="view-header"><div><h1>Daily Entry</h1><div class="sub">Add one record for a date</div></div></div>
+        <div class="view-header"><div><h1>Daily entry</h1><div class="sub">Add one record for a date</div></div></div>
         <div class="card empty-state">
-          <div class="ic">🏢</div>
-          <p>No Delivery Contract companies have been set up yet — pay is calculated from each row's Company.</p>
+                    <p>No Delivery Contract companies have been set up yet — pay is calculated from each row's Company.</p>
           ${isAdmin() ? `<button class="btn btn-primary" style="margin-top:12px;" data-action="nav" data-route="companies">+ Add a company</button>` : `<p class="helptext">Ask an admin to add a company in Settings first.</p>`}
         </div>
       `;
@@ -1075,7 +980,7 @@
     const isToday = state.entryDate === todayStr();
     return `
       <div class="view-header">
-        <div><h1>Daily Entry</h1><div class="sub">Add one record at a time — saved instantly, then ready for the next</div></div>
+        <div><h1>Daily entry</h1><div class="sub">Each record saves as soon as you add it.</div></div>
       </div>
 
       <div class="card date-section" style="margin-bottom:16px;">
@@ -1092,18 +997,16 @@
       </div>
 
       <div class="toolbar" style="margin-bottom:16px;">
-        <button class="btn btn-sm ${state.entryMode === 'single' ? 'btn-primary' : ''}" data-action="entry-mode" data-mode="single">Single Entry</button>
-        <button class="btn btn-sm ${state.entryMode === 'bulk' ? 'btn-primary' : ''}" data-action="entry-mode" data-mode="bulk">✨ Bulk Add</button>
-        <label class="btn btn-sm">📷 From picture<input type="file" accept="image/*" multiple data-onchange="bulk-picture" hidden></label>
+        <button class="btn btn-sm ${state.entryMode === 'single' ? 'btn-primary' : ''}" data-action="entry-mode" data-mode="single">One at a time</button>
+        <button class="btn btn-sm ${state.entryMode === 'bulk' ? 'btn-primary' : ''}" data-action="entry-mode" data-mode="bulk">Paste a list</button>
+        <label class="btn btn-sm">From a photo<input type="file" accept="image/*" multiple data-onchange="bulk-picture" hidden></label>
       </div>
 
       ${state.entryMode === 'bulk' ? renderBulkEntryCard() : renderSingleEntryCard()}
     `;
   }
 
-  // ---------------------------------------------------------------
   // View: Records
-  // ---------------------------------------------------------------
   const recordsUi = { search: '', from: '', to: '', driver: '', vehicle: '', company: '', block: '', sort: 'date_desc', selected: new Set() };
 
   function applyRecordsPreset() {
@@ -1166,9 +1069,9 @@
         <td>${statusPillHtml(r.status || 'Pending')}</td>
         <td class="wrap">${esc(r.notes || '')}</td>
         <td style="white-space:nowrap;">
-          <button class="btn btn-sm btn-icon" title="Edit" aria-label="Edit" data-action="rec-edit" data-date="${r.date}" data-id="${r.id}">✎</button>
+          <button class="btn btn-sm btn-icon" title="Edit" data-action="rec-edit" data-date="${r.date}" data-id="${r.id}">Edit</button>
           <button class="btn btn-sm btn-icon" title="Duplicate" aria-label="Duplicate" data-action="rec-dup" data-date="${r.date}" data-id="${r.id}">⧉</button>
-          <button class="btn btn-sm btn-icon btn-danger" title="Delete" aria-label="Delete" data-action="rec-del" data-date="${r.date}" data-id="${r.id}">🗑</button>
+          <button class="btn btn-sm btn-icon btn-danger" title="Delete" data-action="rec-del" data-date="${r.date}" data-id="${r.id}">Delete</button>
         </td>
       </tr>
     `).join('') : `<tr><td colspan="15"><div class="empty-state">No records match these filters.</div></td></tr>`;
@@ -1194,7 +1097,7 @@
         ${recordsUi.selected.size ? `
           <select id="bulkStatusSelect">${STATUSES.map((s) => `<option>${s}</option>`).join('')}</select>
           <button class="btn btn-primary btn-sm" data-action="rec-bulk-status">Set status (${recordsUi.selected.size})</button>
-          <button class="btn btn-danger btn-sm" data-action="rec-bulk-delete">🗑 Delete selected (${recordsUi.selected.size})</button>
+          <button class="btn btn-danger btn-sm" data-action="rec-bulk-delete">Delete selected (${recordsUi.selected.size})</button>
           <button class="btn btn-sm" data-action="rec-clear-selection">Clear</button>
         ` : ''}
       </div>
@@ -1246,9 +1149,7 @@
     `);
   }
 
-  // ---------------------------------------------------------------
   // View: Drivers
-  // ---------------------------------------------------------------
   const driversUi = { search: '', tab: 'active' };
   function viewDrivers() {
     let rows = state.drivers.filter((d) => (driversUi.tab === 'active' ? d.active !== false : d.active === false));
@@ -1289,7 +1190,7 @@
         <button class="btn btn-sm ${driversUi.tab === 'inactive' ? 'btn-primary' : ''}" data-action="driver-tab" data-tab="inactive">Inactive</button>
         <div class="search-input grow"><span class="ic">⌕</span><input type="text" placeholder="Search drivers…" value="${esc(driversUi.search)}" data-onchange="driver-search"></div>
       </div>
-      <p class="helptext" style="margin-bottom:10px;">"Portal login" lets a driver sign in on their own phone to submit their daily delivery count — separate from the admin/manager Daily Entry above.</p>
+      <p class="helptext" style="margin-bottom:10px;">Drivers with a portal login can send in their own daily delivery count from their phone.</p>
       <div class="table-wrap">
         <table class="data"><thead><tr><th></th><th>Name</th><th>Default vehicle</th><th>Records</th><th>Status</th><th>Portal login</th><th>Actions</th></tr></thead><tbody>${body}</tbody></table>
       </div>
@@ -1323,9 +1224,7 @@
     `);
   }
 
-  // ---------------------------------------------------------------
   // View: Companies
-  // ---------------------------------------------------------------
   const companiesUi = { search: '', tab: 'active' };
   function viewCompanies() {
     let rows = state.companies.filter((c) => (companiesUi.tab === 'active' ? c.active !== false : c.active === false));
@@ -1378,7 +1277,7 @@
     `;
   }
 
-  // ---- Labour clock-in site location ----------------------------------
+  // Labour clock-in site location
   // A Labour company can have a site pin (siteLat/siteLng) and an allowed
   // radius in metres. When set, Labour can only clock in/out from within
   // that radius. The Worker repeats the same check server-side.
@@ -1492,9 +1391,7 @@
     `);
   }
 
-  // ---------------------------------------------------------------
   // View: Driver Summary
-  // ---------------------------------------------------------------
   const summaryUi = { range: 'month', from: '', to: '', onlyActive: false };
   function summaryRange() {
     const today = todayStr();
@@ -1539,7 +1436,7 @@
     const totalFinal = totals.basePay + totals.bonus + totals.adjustment;
 
     return `
-      <div class="view-header"><div><h1>Driver Summary</h1><div class="sub">Totals and pay for each driver over a date range</div></div></div>
+      <div class="view-header"><div><h1>Driver summary</h1><div class="sub">Totals and pay for each driver over a date range</div></div></div>
 
       <div class="card date-section" style="margin-bottom:16px;">
         <div class="date-section-inner">
@@ -1580,9 +1477,7 @@
     `;
   }
 
-  // ---------------------------------------------------------------
   // View: Payments
-  // ---------------------------------------------------------------
   const paymentsUi = { search: '', status: '', driver: '', from: '', to: '' };
   function filteredPayments() {
     let rows = allRecordsFlat();
@@ -1651,15 +1546,13 @@
     `;
   }
 
-  // ---------------------------------------------------------------
   // View: Excel Export / Import
-  // ---------------------------------------------------------------
   const exportUi = { mode: 'all', from: '', to: '', driver: '', company: '' };
   function viewExport() {
     const driverOpts = state.drivers.map((d) => `<option value="${esc(d.name)}">${esc(d.name)}</option>`).join('');
     const companyOpts = state.companies.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
     return `
-      <div class="view-header"><div><h1>Excel Export</h1><div class="sub">One workbook, same layout as your original template</div></div></div>
+      <div class="view-header"><div><h1>Excel export</h1><div class="sub">One workbook, same layout as your original template</div></div></div>
       <div class="card">
         <h3 style="margin-bottom:14px;">Choose what to export</h3>
         <div class="toolbar" style="margin-bottom:14px;">
@@ -1694,7 +1587,7 @@
     else if (exportUi.mode === 'company' && exportUi.company) { days = days.map((d) => ({ date: d.date, records: d.records.filter((r) => r.companyName === exportUi.company) })).filter((d) => d.records.length); }
     const driverNames = exportUi.mode === 'driver' && exportUi.driver ? [exportUi.driver] : state.drivers.map((d) => d.name);
     // Labour roster / logs / invoices aren't affected by the driver-payment
-    // export mode filters above — they're always exported in full alongside
+    // export mode filters above - they're always exported in full alongside
     // whatever driver-payment slice was requested.
     return {
       days, drivers: driverNames, companies: state.companies, settings: state.settings,
@@ -1746,7 +1639,7 @@
         return `<tr class="${dup ? 'dup' : ''}"><td><input type="checkbox" class="import-row-check" data-idx="${i}" ${dup ? '' : 'checked'}></td><td>${esc(r.date || '—')}</td><td>${esc(r.block)}</td><td>${esc(r.driverName)}</td><td>${esc(r.vehicle)}</td><td>${esc(r.companyName || '—')}</td><td class="tnum">${r.basePay == null ? '—' : fmtMoney(r.basePay)}</td><td>${dup ? '<span class="pill pill-cancelled">Possible duplicate</span>' : '<span class="pill pill-paid">New</span>'}</td></tr>`;
       }).join('');
       openModal(`
-        <div class="modal-head"><h3>Import preview — ${parsed.rows.length} rows found</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+        <div class="modal-head"><h3>${parsed.rows.length} rows found</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
         <p class="helptext" style="margin-bottom:10px;">Rows flagged as possible duplicates (same date + driver + block as an existing record) are unchecked by default. A Company name not already in your Companies list will be added automatically as a Fixed-rate company.</p>
         <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
           <table class="data"><thead><tr><th></th><th>Date</th><th>Block</th><th>Driver</th><th>Vehicle</th><th>Company</th><th>Base Pay</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table>
@@ -1799,9 +1692,7 @@
     renderView();
   }
 
-  // ---------------------------------------------------------------
   // View: Settings
-  // ---------------------------------------------------------------
   function viewSettings() {
     const s = state.settings;
     const staffRows = state.staff.map((st) => `
@@ -1830,7 +1721,7 @@
           </div>
           <button class="btn btn-primary" type="submit">Save name</button>
         </form>
-        <p class="helptext" style="margin:14px 0 0;">Rates are no longer set per vehicle — each company now has its own Fixed or Per-Parcel rate. Manage them on the <a href="#companies" data-action="nav" data-route="companies" style="color:var(--accent);text-decoration:underline;cursor:pointer;">Companies</a> page.</p>
+        <p class="helptext" style="margin:14px 0 0;">Rates are no longer set per vehicle — each company now has its own Fixed or Per-Parcel rate. Manage them on the <a href="#companies" data-action="nav" data-route="companies" style="color:var(--green);text-decoration:underline;cursor:pointer;">Companies</a> page.</p>
       </div>
 
       <div class="card" style="margin-bottom:18px;">
@@ -1890,7 +1781,7 @@
           <p class="helptext" style="margin:0 0 12px;">Used to resolve which Rate Card tier applies: hours beyond the threshold on an otherwise-standard weekday become Overtime; a shift starting inside the night window uses the Night tier instead (Saturday/Sunday/Public Holiday always take priority over both).</p>
           <button class="btn btn-primary" type="submit">Save tier rules</button>
         </form>
-        <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border);">
+        <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line);">
           <label class="field-label">Public holidays</label>
           <div class="field-row" style="margin:8px 0 12px;">
             <div class="field"><input type="date" id="newPublicHoliday"></div>
@@ -1912,7 +1803,7 @@
           <div class="field" style="margin-bottom:12px;"><label><input type="checkbox" name="screenshotRequired" ${s.screenshotRequired ? 'checked' : ''}> Require a screenshot before a driver can finish work</label></div>
           <button class="btn btn-primary" type="submit">Save delivery settings</button>
         </form>
-        <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border);">
+        <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line);">
           <label class="field-label">Failure reasons (shown to drivers when they report a failed delivery)</label>
           <div class="field-row" style="margin:8px 0 12px;">
             <div class="field"><input type="text" id="newFailureReason" placeholder="e.g. Site closed"></div>
@@ -1927,13 +1818,12 @@
       ${platformSettingsCards()}
       <div class="card" style="margin-bottom:18px;">
         <h3 style="margin-bottom:6px;">Users &amp; access</h3>
-        <p class="helptext" style="margin-bottom:12px;">Main Admins, Sub-Admins, Managers and Staff are managed on the Users &amp; Access page. Driver and Labour app logins are set up on the Drivers and Labour pages.</p>
-        <button class="btn" data-action="nav" data-route="users">Open Users &amp; Access</button>
+        <p class="helptext" style="margin-bottom:12px;">Main Admins, Sub-Admins, Managers and Staff are managed on the Users and access page. Driver and Labour app logins are set up on the Drivers and Labour pages.</p>
+        <button class="btn" data-action="nav" data-route="users">Open Users and access</button>
       </div>
     `;
   }
 
-  // ---------------------------------------------------------------
   // Sign-in
   //
   // Everyone signs in with their mobile number, email or username plus their
@@ -1941,7 +1831,6 @@
   // logins (Main Admin, Manager, Staff, Sub-Admin) then enter the 6-digit code
   // from their authenticator app. Accounts still on an old PIN are taken
   // through a one-time setup: new password, then authenticator.
-  // ---------------------------------------------------------------
   const gateUi = { stage: 'login', identifier: '', secret: '', ticket: '', needs: [], choose: [], totpSecret: '', otpauth: '', recovery: [], pendingUser: null, name: '', message: '', error: '', busy: false, useRecovery: false, emailEnabled: false };
   let switchingUser = false;
   let gateSubmitting = false;
@@ -2011,16 +1900,9 @@
     const brand = esc(state.settings.businessName || 'UMA Management');
     return `
       <div class="auth-wrap">
-        <div class="auth-panel" aria-hidden="true">
-          <div class="auth-panel-inner">
-            <div class="auth-logo"><span class="brand-mark">UM</span><span>${brand}</span></div>
-            <p class="auth-panel-lead">Fleet, driver and compliance management in one place.</p>
-            <ul class="auth-panel-points"><li>Driver onboarding and document checks</li><li>Expiry reminders before anything lapses</li><li>Every change recorded</li></ul>
-          </div>
-        </div>
         <div class="auth-main">
+          <div class="auth-logo"><span class="brand-mark">UM</span><span>${brand}</span></div>
           <div class="auth-card" role="region" aria-label="${esc(title)}">
-            <div class="auth-logo auth-logo-small"><span class="brand-mark">UM</span><span>${brand}</span></div>
             ${opts.step ? `<p class="auth-step">${esc(opts.step)}</p>` : ''}
             <h1 class="auth-title">${esc(title)}</h1>
             ${sub ? `<p class="auth-sub">${sub}</p>` : ''}
@@ -2028,7 +1910,7 @@
             ${gateUi.error ? `<div class="auth-error" role="alert">${esc(gateUi.error)}</div>` : ''}
             ${body}
           </div>
-          <p class="auth-foot">Secured sign-in. Your session ends automatically when you're inactive.</p>
+          <p class="auth-foot">For security you'll be signed out after a while without activity.</p>
         </div>
       </div>`;
   }
@@ -2201,7 +2083,7 @@
     startIdleTimer();
   }
 
-  // ---- Automatic sign-out after inactivity (admin-type logins) -----------------
+  // Automatic sign-out after inactivity (admin-type logins)
   const idle = { tick: null, last: Date.now(), lastPing: Date.now(), warned: false, minutes: 0 };
   function startIdleTimer() {
     stopIdleTimer();
@@ -2237,9 +2119,7 @@
     }
   }
 
-  // =================================================================
   // Driver registration, onboarding, document review, notifications
-  // =================================================================
   const STATUS_LABELS = {
     registration_started: 'Registration Started', documents_pending: 'Documents Pending', registration_submitted: 'Registration Submitted',
     under_review: 'Under Review', info_required: 'Additional Information Required', rejected: 'Rejected', approved: 'Approved',
@@ -2251,7 +2131,7 @@
   const STATE_CODES = ['NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT'];
   const VEHICLE_TYPES = ['Car', 'Van', 'Ute', 'Truck', 'Motorbike', 'Bicycle', 'Other'];
 
-  // ---- Registration (sign-in screen) ---------------------------------------------
+  // Registration (sign-in screen)
   async function startRegistration() {
     const code = (location.hash.match(/^#register=([A-Za-z0-9]+)/) || [])[1] || '';
     gateReset('register', { message: '' });
@@ -2294,7 +2174,7 @@
       <p class="auth-hint">Can\u2019t see it? Check your junk or spam folder.</p>`, { step: 'Step 2 of 2 · Confirm email' });
   }
 
-  // ---- Driver's own onboarding / profile page ---------------------------------------------
+  // Driver's own onboarding / profile page
   const onbUi = { step: '', busy: false };
   async function loadOnboarding() {
     if (!state.session || state.session.role !== 'driver') return null;
@@ -2467,7 +2347,7 @@
       </div>`;
   }
 
-  // ---- Reviewers: applications, driver review, documents -----------------------------------
+  // Reviewers: applications, driver review, documents
   const appsUi = { loaded: false, loading: false, drivers: [], tab: 'review', q: '', company: '' };
   function hasReviewPerm(p) {
     const s = state.session;
@@ -2494,7 +2374,7 @@
     ['all', 'All drivers', null],
   ];
   function viewApplications() {
-    if (!appsUi.loaded) { loadApplications(); return '<div class="view-header"><div><h1>Driver Onboarding</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>'; }
+    if (!appsUi.loaded) { loadApplications(); return '<div class="view-header"><div><h1>Driver onboarding</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>'; }
     const q = appsUi.q.trim().toLowerCase();
     const counts = {};
     APP_TABS.forEach(([id, , st]) => { counts[id] = appsUi.drivers.filter((d) => !st || st.includes(d.status)).length; });
@@ -2503,7 +2383,7 @@
       .sort((a, b) => String(a.submittedAt || a.registeredAt).localeCompare(String(b.submittedAt || b.registeredAt)));
     const companies = state.companies.filter((c) => (c.type || 'delivery') !== 'labour');
     return `
-      <div class="view-header"><div><h1>Driver Onboarding</h1><div class="sub">Applications, approvals and driver compliance</div></div>
+      <div class="view-header"><div><h1>Driver onboarding</h1><div class="sub">Applications, approvals and driver compliance</div></div>
         <div class="view-actions"><button class="btn" data-action="nav" data-route="documents">All documents</button></div></div>
       <div class="tabs" role="tablist">${APP_TABS.map(([id, label]) => `<button class="tab ${appsUi.tab === id ? 'active' : ''}" data-action="apps-tab" data-tab="${id}">${label} <span class="tab-count">${counts[id]}</span></button>`).join('')}</div>
       <div class="toolbar">
@@ -2551,7 +2431,7 @@
     ].join('');
     const kv = (rows) => `<dl class="kv">${rows.filter((x) => x[1]).map(([k, val]) => `<dt>${esc(k)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>`;
     return `
-      <div class="view-header"><div><div class="crumbs"><button class="link-btn" data-action="nav" data-route="applications">Driver Onboarding</button> /</div><h1>${esc(d.name || 'Driver')}</h1><div class="sub">${esc((p.companies || []).map((c) => c.name).join(', '))}${d.selfRegistered ? ' · registered online' : ''}</div></div><div>${statusPill(s)}</div></div>
+      <div class="view-header"><div><div class="crumbs"><button class="link-btn" data-action="nav" data-route="applications">Driver onboarding</button> /</div><h1>${esc(d.name || 'Driver')}</h1><div class="sub">${esc((p.companies || []).map((c) => c.name).join(', '))}${d.selfRegistered ? ' (registered online)' : ''}</div></div><div>${statusPill(s)}</div></div>
       ${s === 'info_required' && d.infoRequest ? `<div class="banner banner-warn"><strong>Waiting for the driver</strong><span>${esc(d.infoRequest.message)} — asked by ${esc(d.infoRequest.by)} ${esc(fmtWhen(d.infoRequest.at))}</span></div>` : ''}
       ${['rejected', 'suspended'].includes(s) && d.statusReason ? `<div class="banner banner-bad"><strong>${esc(statusText(s))}</strong><span>${esc(d.statusReason)}</span></div>` : ''}
       ${actions ? `<div class="action-bar">${actions}${s !== 'approved' && !r.allRequiredApproved && can('onboarding.approve') ? '<span class="helptext">Approve every required document to approve the driver.</span>' : ''}</div>` : ''}
@@ -2615,7 +2495,7 @@
       </tbody></table></div>`;
   }
 
-  // ---- Notifications --------------------------------------------------------------
+  // Notifications
   const notifUi = { unread: 0, list: [], timer: null };
   async function refreshNotifications() {
     if (!state.session) return;
@@ -2648,7 +2528,7 @@
         </button>`).join('') : '<p class="helptext" style="padding:16px 0;">No notifications yet.</p>'}</div>`;
   }
 
-  // ---- Image downsizing before upload ----------------------------------------------------
+  // Image downsizing before upload
   async function shrinkImage(file) {
     if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1.5 * 1024 * 1024) return file;
     try {
@@ -2725,7 +2605,7 @@
     'company-edit-contact': (el) => {
       const c = state.companies.find((x) => x.id === el.dataset.id);
       if (!c) return;
-      openModal(`<div class="modal-head"><h3>${esc(c.name)} — details</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      openModal(`<div class="modal-head"><h3>${esc(c.name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
         <form data-onsubmit="company-contact-save" data-id="${esc(c.id)}">
           <div class="form-grid">
             ${field('Contact person', `<input name="contactPerson" value="${esc(c.contactPerson || '')}">`)}
@@ -2741,7 +2621,7 @@
       const c = state.companies.find((x) => x.id === el.dataset.id);
       if (!c) return;
       const link = `${location.origin}/#register=${encodeURIComponent(c.joinCode || '')}`;
-      openModal(`<div class="modal-head"><h3>Driver registration link — ${esc(c.name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      openModal(`<div class="modal-head"><h3>Driver sign-up link for ${esc(c.name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
         <p>Send this link to drivers joining ${esc(c.name)}. It works even when public registration is switched off for this company.</p>
         <div class="copy-box"><input readonly value="${esc(link)}" id="regLinkInput" aria-label="Registration link"><button class="btn" data-action="copy-input" data-for="regLinkInput">Copy</button></div>
         <div class="modal-actions"><button class="btn btn-primary" data-action="modal-close">Done</button></div>`);
@@ -2831,9 +2711,7 @@
     'docs-search': (el) => { docsUi.q = el.value; renderView(); },
   };
 
-  // =================================================================
   // Users & Access, Activity Log, My Account
-  // =================================================================
   const usersUi = { loaded: false, loading: false, users: [], tab: 'all', q: '' };
   const SUBADMIN_PERMS = {
     'drivers.view': 'See drivers in their companies',
@@ -2876,7 +2754,7 @@
   }
 
   function viewUsers() {
-    if (!usersUi.loaded) { loadUsers(); return `<div class="view-header"><div><h1>Users &amp; Access</h1></div></div><div class="card"><p class="helptext">Loading users…</p></div>`; }
+    if (!usersUi.loaded) { loadUsers(); return `<div class="view-header"><div><h1>Users and access</h1></div></div><div class="card"><p class="helptext">Loading users…</p></div>`; }
     const counts = {};
     usersUi.users.forEach((u) => { counts[u.role] = (counts[u.role] || 0) + 1; });
     const tabs = [['all', 'All'], ['admin', 'Main Admins'], ['subadmin', 'Sub-Admins'], ['manager', 'Managers'], ['staff', 'Staff'], ['driver', 'Drivers'], ['labour', 'Labour']];
@@ -2913,7 +2791,7 @@
       </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state">No users match.</div></td></tr>`;
     return `
       <div class="view-header">
-        <div><h1>Users &amp; Access</h1><div class="sub">Who can sign in, what they can see, and how their account is protected</div></div>
+        <div><h1>Users and access</h1><div class="sub">Who can sign in, what they can see, and how their account is protected</div></div>
         <div class="view-actions"><button class="btn btn-primary" data-action="user-add">Add user</button></div>
       </div>
       <div class="tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" class="tab ${usersUi.tab === id ? 'active' : ''}" data-action="users-tab" data-tab="${id}">${label}${id === 'all' ? '' : ` <span class="tab-count">${counts[id] || 0}</span>`}</button>`).join('')}</div>
@@ -3002,7 +2880,7 @@
     return body;
   }
 
-  // ---- Activity log ------------------------------------------------------------
+  // Activity log
   const activityUi = { from: '', to: '', action: '', entity: '', actor: '', companyId: '', q: '', entries: null, total: 0, loading: false, open: null };
   const ACTIVITY_ACTIONS = { create: 'Added', update: 'Changed', delete: 'Deleted', login: 'Signed in', logout: 'Signed out', login_failed: 'Failed sign-in', account_locked: 'Account locked', mfa_failed: 'Wrong 2FA code', mfa_enabled: '2FA turned on', mfa_reset: '2FA reset', password_changed: 'Password changed', password_reset: 'Password reset', password_set: 'Password set', invite_sent: 'Setup link sent', unlocked: 'Unlocked', signed_out: 'Signed out of devices', recovery_code_used: 'Recovery code used', approve: 'Approved', reject: 'Rejected', request_info: 'More info requested', suspend: 'Suspended', submit: 'Submitted', upload: 'Uploaded', data_update: 'System update' };
   async function loadActivity() {
@@ -3019,7 +2897,7 @@
     if (state.route === 'activity') renderView();
   }
   function viewActivity() {
-    if (activityUi.entries === null) { if (!activityUi.loading) loadActivity(); return `<div class="view-header"><div><h1>Activity Log</h1></div></div><div class="card"><p class="helptext">Loading activity…</p></div>`; }
+    if (activityUi.entries === null) { if (!activityUi.loading) loadActivity(); return `<div class="view-header"><div><h1>Activity log</h1></div></div><div class="card"><p class="helptext">Loading activity…</p></div>`; }
     const people = state.staff.filter((s) => ELEVATED.includes(s.role) || s.role === 'driver');
     const rows = activityUi.entries.map((e) => `
       <tr class="${/failed|locked/.test(e.action) ? 'row-alert' : ''}">
@@ -3032,7 +2910,7 @@
       </tr>`).join('');
     return `
       <div class="view-header">
-        <div><h1>Activity Log</h1><div class="sub">Every sign-in, change, approval and document update — who did it and when</div></div>
+        <div><h1>Activity log</h1><div class="sub">Every sign-in, change, approval and document update — who did it and when</div></div>
         <div class="view-actions"><button class="btn" data-action="activity-export">Export CSV</button></div>
       </div>
       <form class="filter-bar" data-onsubmit="activity-filter">
@@ -3049,12 +2927,12 @@
       <tbody>${rows || '<tr><td colspan="5"><div class="empty-state">Nothing recorded for these filters.</div></td></tr>'}</tbody></table></div>`;
   }
 
-  // ---- My account ----------------------------------------------------------------
+  // My account
   function viewAccount() {
     const s = state.session || {};
     const elevated = ELEVATED.includes(s.role);
     return `
-      <div class="view-header"><div><h1>My Account</h1><div class="sub">Your details and sign-in security</div></div></div>
+      <div class="view-header"><div><h1>My account</h1><div class="sub">Your details and sign-in security</div></div></div>
       <div class="grid-2">
         <div class="card">
           <h3>Your details</h3>
@@ -3100,7 +2978,7 @@
     'user-edit': (el) => {
       const u = usersUi.users.find((x) => x.id === el.dataset.id);
       if (!u) return;
-      openModal(`<div class="modal-head"><h3>${esc(u.name)} <span class="muted">· ${esc(roleLabel(u.role))}</span></h3><button data-action="modal-close" aria-label="Close">✕</button></div>${userManagePanel(u)}<hr class="sep">${userForm(u)}`, { wide: true });
+      openModal(`<div class="modal-head"><h3>${esc(u.name)} <span class="muted">${esc(roleLabel(u.role))}</span></h3><button data-action="modal-close" aria-label="Close">✕</button></div>${userManagePanel(u)}<hr class="sep">${userForm(u)}`, { wide: true });
     },
     'user-invite': async (el) => {
       const u = usersUi.users.find((x) => x.id === el.dataset.id);
@@ -3218,9 +3096,7 @@
     f.querySelectorAll('[data-role-panel]').forEach((p) => { p.hidden = p.dataset.rolePanel !== e.target.value; });
   });
 
-  // ---------------------------------------------------------------
   // View router
-  // ---------------------------------------------------------------
   const VIEWS = {
     users: viewUsers, activity: viewActivity, account: viewAccount,
     onboarding: viewOnboarding, applications: viewApplications, documents: viewDocuments, 'driver-review': viewDriverReview,
@@ -3235,9 +3111,7 @@
     'driver-route': () => viewDriverRoute(), routes: () => viewRoutesAdmin(),
     'delivery-blocks': () => viewDeliveryBlocks(), 'driver-assignments': () => viewDriverAssignments(), 'driver-performance': () => viewDriverPerformance(),
   };
-  // ---------------------------------------------------------------
   // Route planner (Spoke-style)
-  // ---------------------------------------------------------------
   // A driver uploads the day's run sheet (.xlsx or .csv). Rows are grouped by
   // address into stops, looked up with Google via /api/route/geocode (cached
   // server-side), put into a short driving order in the browser (nearest
@@ -3246,7 +3120,7 @@
   // counts pre-fill their daily submission. Admin/Manager see every route.
   const routeUi = { draft: null, busy: '', adminDate: '', viewId: null, showAll: false, reorder: false, photo: null };
 
-  // ---- Keep an unfinished route through a refresh ----
+  // Keep an unfinished route through a refresh
   // The run sheet being matched and the label photos being read live in the
   // page, so they are also kept on this phone (IndexedDB, per login, today
   // only) and brought back after a refresh or if the browser is closed.
@@ -3377,7 +3251,7 @@
     };
   }
 
-  // ---- Reading the run sheet ----
+  // Reading the run sheet
   function parseCsv(text) {
     const rows = []; let row = []; let cell = ''; let quoted = false;
     for (let i = 0; i < text.length; i++) {
@@ -3410,7 +3284,7 @@
     }
     return String(v);
   }
-  // ---- PDF run sheets (read on the phone with Mozilla's pdf.js) ----
+  // PDF run sheets (read on the phone with Mozilla's pdf.js)
   async function pdfLib() {
     await loadScriptOnce('vendor/pdfjs/pdf.min.js');
     const lib = window.pdfjsLib;
@@ -3581,7 +3455,7 @@
     return [...byAddr.values()];
   }
 
-  // ---- Ordering the stops ----
+  // Ordering the stops
   // Costs come from real driving times (free OSRM routing service, called
   // from the phone) when available, otherwise from straight-line distance.
   // The solver builds several starting orders (nearest-neighbour, then
@@ -3635,7 +3509,7 @@
     }
     return { dur, dist, source: 'roads' };
   }
-  // ---- Route solver ----------------------------------------------------
+  // Route solver
   // Iterated local search on the real (one-way-aware) driving-time matrix:
   //   1. several nearest-neighbour starts,
   //   2. local search with exact asymmetric 2-opt (segment reversal costed
@@ -4119,8 +3993,8 @@
   }
   // Tries, in order: the address as given (unit removed), without a letter on
   // the house number (50A → 50), a second free search (Photon), and finally
-  // the street itself — returned as an approximate pin rather than "not found".
-  // ---- NSW Government address list (free, official, every NSW address) ----
+  // the street itself - returned as an approximate pin rather than "not found".
+  // NSW Government address list (free, official, every NSW address)
   // NSW Spatial Services "Address Location" service: exact house points,
   // accepts Rd/St short forms and fixes a wrong suburb from the postcode.
   const NSW_ADDRESS_URL = 'https://maps.six.nsw.gov.au/services/public/Address_Location';
@@ -4153,7 +4027,7 @@
         const data = await res.json();
         const r = data && data.addressResult;
         // The list can return several buildings on the street (e.g. "2-10"
-        // and "5"): take the one whose number really matches — a range only
+        // and "5"): take the one whose number really matches - a range only
         // counts when the number is inside it and on the same side of the road.
         const want = parseInt(num, 10), wantStr = (String(num) + String(letter || '')).toUpperCase();
         const fit = (x) => {
@@ -4252,7 +4126,7 @@
     let hit = null;
     for (const attempt of attempts) { hit = await attempt(); if (hit) { const r = osmResult(hit, address); if (!r.partial) return r; break; } }
     let approx = hit ? osmResult(hit, address, true) : null;
-    // Second free service — better at fuzzy matches and some new estates.
+    // Second free service - better at fuzzy matches and some new estates.
     const photon = await photonSearch(freeText(streetPart), area);
     const wanted = h.num ? h.num.toLowerCase() : '';
     const exactP = photon.find((f) => wanted && String(f.properties.housenumber || '').toLowerCase().replace(/[^0-9a-z]/g, '').replace(/[a-z]$/, '') === wanted);
@@ -4303,7 +4177,7 @@
       out.push(...body.results);
     }
     // A remembered location far from today's area was probably the wrong
-    // suburb (another state) — look it up again near the driver.
+    // suburb (another state) - look it up again near the driver.
     const replace = new Set();
     out.forEach((r, i) => {
       if (!r || r.error) return;
@@ -4355,7 +4229,7 @@
     return out;
   }
 
-  // ---- Map ----
+  // Map
   async function loadLeaflet() {
     if (!document.querySelector('link[data-leaflet]')) {
       const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'vendor/leaflet.css'; l.dataset.leaflet = '1'; document.head.appendChild(l);
@@ -4407,7 +4281,7 @@
     return `<a class="btn btn-sm" href="${g}" target="_blank" rel="noopener">Google Maps</a><a class="btn btn-sm" href="${a}" target="_blank" rel="noopener">Apple Maps</a>`;
   }
 
-  // ---- Views ----
+  // Views
   // Spoke-style colours: pickups purple, multi-package stops teal, or the
   // colour the driver picked.
   function stopColour(s) {
@@ -4459,7 +4333,7 @@
     </li>`;
   }
   // Pre-written "on my way" text with the arrival time (opens the phone's
-  // Messages app — free, no SMS service needed).
+  // Messages app - free, no SMS service needed).
   function onMyWayLink(stop, eta) {
     const num = String(stop.phone || '').replace(/[^\d+]/g, '');
     const first = String(stop.name || '').trim().split(/\s+/)[0];
@@ -4553,7 +4427,7 @@
     `;
   }
 
-  // ---- Parcel label photos → stops (free Cloudflare Workers AI) ----
+  // Parcel label photos → stops (free Cloudflare Workers AI)
   // routeUi.photo = { target: 'new' | routeId, items: [{ id, thumb, status, labels, error }] }
   function photoInputs(label) {
     return `<div class="photo-pick">
@@ -4648,7 +4522,7 @@
               </div>
               <button class="btn btn-sm" data-action="route-photo-remove" data-item="${it.id}" data-j="${j}" aria-label="Remove">✕</button>
             </div>`).join('')}</div>` : ''}
-        ${failed.length ? `<div class="photo-failed"><p class="helptext" style="margin:0;color:var(--danger);">${failed.length} photo${failed.length > 1 ? 's' : ''} couldn't be read${failed[0].error ? ` — ${esc(failed[0].error)}` : ''}. Tap Try again, or type the address.</p>
+        ${failed.length ? `<div class="photo-failed"><p class="helptext" style="margin:0;color:var(--red);">${failed.length} photo${failed.length > 1 ? 's' : ''} couldn't be read${failed[0].error ? ` — ${esc(failed[0].error)}` : ''}. Tap Try again, or type the address.</p>
           <div class="photo-failed-list">${failed.map((it) => `<span class="photo-failed-item"><img src="${it.thumb}" alt="" class="photo-thumb-sm">${it.tiles && it.tiles.length ? `<button class="btn btn-sm" data-action="route-photo-retry" data-item="${it.id}">Try again</button>` : ''}<button class="btn btn-sm" data-action="route-photo-drop" data-item="${it.id}" aria-label="Remove photo">✕</button></span>`).join('')}</div></div>` : ''}
         <div class="stop-edit-actions">
           <button class="btn btn-primary" data-action="route-photo-use" ${labels.length && !reading ? '' : 'disabled'}>${ph.target === 'new' ? `Plan route with ${labels.length} stop${labels.length === 1 ? '' : 's'}` : `Add ${labels.length} stop${labels.length === 1 ? '' : 's'} to route`}</button>
@@ -4702,7 +4576,7 @@
   }
   const labelKey = (l) => String(l.tracking || l.stop || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-  // ---- Free, unlimited reading on the phone itself (Tesseract OCR) ----
+  // Free, unlimited reading on the phone itself (Tesseract OCR)
   // Used automatically when the day's free AI allowance is used up (or AI is
   // off). Text is read on the device, addresses are picked out of it and then
   // checked against the NSW address list.
@@ -4764,11 +4638,9 @@
     const { data } = await w.recognize(tile);
     return parseOcrText(data && data.text);
   }
-  // ---------------------------------------------------------------
   // Daily records from a picture of a table (block · status · id · driver · parcels).
-  // Read twice — on this device (free, unlimited) and by the AI — and the
+  // Read twice - on this device (free, unlimited) and by the AI - and the
   // two readings are compared row by row, so anything uncertain is flagged.
-  // ---------------------------------------------------------------
   function loadImageFile(file) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file); const img = new Image();
@@ -4797,7 +4669,7 @@
     return prev[n];
   }
   function sameName(a, b) { const x = normName(a), y = normName(b); return !!x && !!y && (x === y || editDist(x, y) <= (Math.max(x.length, y.length) >= 10 ? 1 : 0)); }
-  // A known driver whose name is (almost) the same — one typo allowed in longer names.
+  // A known driver whose name is (almost) the same - one typo allowed in longer names.
   function knownDriverFor(name) {
     const n = normName(name); if (!n) return null;
     let best = null, bestD = 99;
@@ -4904,7 +4776,7 @@
       // Every line with something in the block column is a row (rows reading 1 only half caught too).
       const inCol = (t, col) => { const m = (t.x0 + t.x1) / 2; return m >= col[0] && m <= col[1]; };
       const rows = lines.filter((l) => !l.partial || (l.toks.some((t) => inCol(t, cols.block) && tokNumber(t.t)) && l.toks.some((t) => inCol(t, cols.name) && tokName(t.t))));
-      // Reading 2: each cell on its own — numbers-only for block and parcels, letters-only for the name.
+      // Reading 2: each cell on its own - numbers-only for block and parcels, letters-only for the name.
       const mh = median(rows.map((r) => r.y1 - r.y0)) || 20;
       const box = (r) => [Math.max(0, r.y0 - mh * 0.35) / scale, Math.min(c.height, r.y1 + mh * 0.35) / scale];
       const k = Math.max(1, Math.min(6, 44 / (mh / scale)));
@@ -4920,7 +4792,7 @@
         const [y0, y1] = box(r);
         const n = await w.recognize(cell(cols.name, y0, y1)); r.n2 = (n.data.text || '').replace(/\s+/g, ' ').replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '').trim();
       }
-      // A reading that only lost a digit (17 vs 117) is the shorter one — keep the longer.
+      // A reading that only lost a digit (17 vs 117) is the shorter one - keep the longer.
       const pickNum = (cell, whole) => { const a = String(cell || ''), b = String(whole == null ? '' : whole); if (!a) return b; if (b.length > a.length && b.includes(a)) return b; return a; };
       return rows.map((r) => ({
         block: pickNum(r.b2, r.block), name: r.n2 || r.name || '', parcels: Number(pickNum(r.p2, r.parcels) || 0),
@@ -4981,7 +4853,7 @@
       rows.push({ block: a.block, name: a.name, parcels: Number.isFinite(a.parcels) ? a.parcels : 0, issues: ['Only the AI found this row — please check against the picture'], snippet: '', y: 1e9, checked: false, readings: 1 });
     });
     rows.sort((x, y) => x.y - y.y);
-    // Block numbers run in order down the table — flag one that doesn't fit.
+    // Block numbers run in order down the table - flag one that doesn't fit.
     rows.forEach((r, i) => {
       const n = Number(r.block), prev = i ? Number(rows[i - 1].block) : null, next = rows[i + 1] ? Number(rows[i + 1].block) : null;
       if (prev != null && next != null && !(n > prev && n < next) && next > prev) { r.issues.push(`Block ${r.block} is out of order (between ${prev} and ${next}) — please check`); r.checked = false; }
@@ -5149,7 +5021,7 @@
           <div class="route-mapping">
             ${ROUTE_FIELDS.map(([key, label]) => `<div class="field"><label class="field-label">${label}${key === 'address' ? ' *' : ''}</label><select data-onchange="route-map" data-field="${key}">${options(key)}</select></div>`).join('')}
           </div>`}
-          ${stops.length ? `<div class="table-wrap" style="margin:6px 0 16px;"><table class="data"><thead><tr><th>Address we'll look up</th><th>Recipient</th><th class="tnum">Parcels</th></tr></thead><tbody>${stops.slice(0, d.fixedMap ? 6 : 4).map((s) => `<tr><td>${esc(s.address)}</td><td>${esc(s.name)}</td><td class="tnum">${s.parcels}</td></tr>`).join('')}</tbody></table>${stops.length > (d.fixedMap ? 6 : 4) ? `<p class="helptext" style="margin:6px 0 0;">…and ${stops.length - (d.fixedMap ? 6 : 4)} more</p>` : ''}</div>` : '<p class="helptext" style="color:var(--danger);">No addresses found — choose the column that holds the street address.</p>'}
+          ${stops.length ? `<div class="table-wrap" style="margin:6px 0 16px;"><table class="data"><thead><tr><th>Address we'll look up</th><th>Recipient</th><th class="tnum">Parcels</th></tr></thead><tbody>${stops.slice(0, d.fixedMap ? 6 : 4).map((s) => `<tr><td>${esc(s.address)}</td><td>${esc(s.name)}</td><td class="tnum">${s.parcels}</td></tr>`).join('')}</tbody></table>${stops.length > (d.fixedMap ? 6 : 4) ? `<p class="helptext" style="margin:6px 0 0;">…and ${stops.length - (d.fixedMap ? 6 : 4)} more</p>` : ''}</div>` : '<p class="helptext" style="color:var(--red);">No addresses found — choose the column that holds the street address.</p>'}
           <p class="eyebrow" style="margin:0 0 8px;">Start and finish</p>
           <div class="field-row" style="margin-bottom:12px;">
             <div class="field"><label class="field-label">Start from</label><select name="startMode" data-onchange="route-start-mode"><option value="here">My current location</option><option value="address" ${df.startMode === 'address' ? 'selected' : ''}>An address (e.g. depot)</option></select></div>
@@ -5189,7 +5061,7 @@
         const c = routeCounts(r); const pct = c.stops ? Math.round((c.done / c.stops) * 100) : 0;
         return `<div class="card route-admin-card">
           <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline;"><h3 style="margin:0;">${esc(r.driverName || 'Driver')}</h3><span class="helptext">${r.updatedAt ? 'Updated ' + fmtTimeHuman(r.updatedAt) : ''}</span></div>
-          <p class="helptext" style="margin:4px 0 10px;">${c.stops} stops · ${c.parcels} parcels · ≈ ${r.distanceKm || 0} km${r.driveMin != null ? ' · ' + fmtDuration(r.driveMin) + ' driving' : ''}${(r.unmatched || []).length ? ` · <span style="color:var(--danger);">${r.unmatched.length} not found</span>` : ''}</p>
+          <p class="helptext" style="margin:4px 0 10px;">${c.stops} stops · ${c.parcels} parcels · ≈ ${r.distanceKm || 0} km${r.driveMin != null ? ' · ' + fmtDuration(r.driveMin) + ' driving' : ''}${(r.unmatched || []).length ? ` · <span style="color:var(--red);">${r.unmatched.length} not found</span>` : ''}</p>
           <div class="route-progress"><span style="width:${pct}%"></span></div>
           <p class="helptext" style="margin:8px 0 12px;">${c.done} of ${c.stops} stops done — ${c.delivered} delivered, ${c.failed} failed</p>
           <button class="btn btn-sm" data-action="route-admin-view" data-id="${r.id}">View route</button>
@@ -5197,7 +5069,7 @@
       }).join('')}</div>` : `<div class="card empty-state"><p>No routes planned for ${fmtDateHuman(date)}.</p><p class="helptext">Drivers plan a route from the Route page on their phone by uploading their run sheet.</p></div>`}`;
   }
 
-  // ---- Saving changes ----
+  // Saving changes
   // Puts a stop where it adds the least extra distance among stops still to do.
   function insertCheapest(route, stops, stop) {
     let bestAt = stops.length, bestCost = Infinity;
@@ -5227,7 +5099,7 @@
   }
   const stopNumber = (stops, id) => stops.findIndex((x) => x.id === id) + 1;
 
-  // ---- Editing stops (Spoke-style) ----
+  // Editing stops (Spoke-style)
   const metricsPatch = (m) => ({ stops: m.stops, distanceKm: m.distanceKm, driveMin: m.driveMin, returnLegSec: m.returnLegSec, geometry: m.geometry, metricsSource: m.metricsSource });
   async function applyStops(route, stops, extra) {
     const m = await routeMetrics(Object.assign({}, route, { stops }), routeAnchor(route));
@@ -5314,11 +5186,11 @@
     return g;
   }
 
-  // ---- Fixing a stop's location: AI chat + place pin --------------------
+  // Fixing a stop's location: AI chat + place pin
   // target = { route, kind: 'unmatched' | 'stop' | 'new', index?, stopId? }
   const aiFix = { target: null, original: '', messages: [], busy: false, pick: '', pickTouched: false };
 
-  // ---- AI helper on every page ----
+  // AI helper on every page
   // Answers questions about the app and about what is on the user's screen
   // (it only sees the text of the page they are looking at), writes messages,
   // does quick sums, and can open a page or the stop-location fixer.
@@ -5827,9 +5699,7 @@
     if (topbarTitle) { const item = NAV.find((n) => n.id === route); topbarTitle.textContent = item ? item.label : ''; }
   }
 
-  // ---------------------------------------------------------------
   // Global action handlers
-  // ---------------------------------------------------------------
 
   // Local smart parser for bulk daily entries. This works on a normal static
   // deployment without exposing an AI API key in the browser. When the original
@@ -6276,7 +6146,7 @@
       if (n < 0) return;
       toast('Record saved.', 'ok');
       // Reset Daily Entry back to a single fresh row for the next record and stay
-      // right here — no navigation away, so entering several records in a row is
+      // right here - no navigation away, so entering several records in a row is
       // quick.
       loadEntryRowsForDate();
       renderView();
@@ -6309,51 +6179,11 @@
       state.bulkError = '';
       renderView();
       try {
-        if (!state.sample) {
-          state.bulkRows = parseBulkTextLocally(text).map((r) => Object.assign(r, { companyName: companyByName(r.companyName) ? r.companyName : (activeDeliveryCompanies()[0] ? activeDeliveryCompanies()[0].name : '') }));
-          if (!state.bulkRows.length) state.bulkError = 'No driver rows found. Try one driver per line or paste a table with a Driver/Name column.';
-          return;
-        }
-        const driverNames = activeDrivers().map((d) => d.name);
-        const companyNames = activeDeliveryCompanies().map((c) => c.name);
-        const prompt = `You turn a delivery dispatcher's rough shorthand notes into structured records, one per driver/block combination mentioned.
-
-Known drivers (reuse these exact names when a note clearly refers to one of them; otherwise use the new name as typed): ${JSON.stringify(driverNames)}
-Known companies (match to the closest one of these EXACT names whenever the note reasonably refers to one; only use a name outside this list if truly nothing matches): ${JSON.stringify(companyNames)}
-Valid vehicle values: "Car", "Van", "Other" — default to "Car" when not stated.
-
-Notes to parse:
-"""
-${text.slice(0, 6000)}
-"""
-
-Reply with ONLY a JSON array, one object per record, shaped exactly like this example (no other text):
-[{"driverName": "Ravi", "block": "Block 1", "vehicle": "Car", "companyName": "Amazon Flex", "parcels": 0, "bonus": 0, "adjustment": 0, "notes": ""}]
-
-Rules: "block" is whatever block/route label the note gives, or "" if none is mentioned. "parcels" is an integer, 0 if not mentioned. "bonus" and "adjustment" are numbers, 0 if not mentioned. "notes" carries any extra detail that doesn't fit the other fields, or "". Never invent a driver, block or company that isn't in the notes or the known lists above. Skip a line only if it has no driver name at all.`;
-        const parsed = await state.sample.json(prompt, { modelTier: 'default', cache: false });
-        const list = Array.isArray(parsed) ? parsed : [];
-        state.bulkRows = list.map((p) => ({
-          id: genId(),
-          _new: true,
-          block: String((p && p.block) || ''),
-          driverName: String((p && p.driverName) || '').trim(),
-          vehicle: (p && VEHICLES.includes(p.vehicle)) ? p.vehicle : 'Car',
-          companyName: (p && companyByName(p.companyName)) ? p.companyName : (activeDeliveryCompanies()[0] ? activeDeliveryCompanies()[0].name : ''),
-          parcels: Number(p && p.parcels) || 0,
-          bonus: Number(p && p.bonus) || 0,
-          adjustment: Number(p && p.adjustment) || 0,
-          notes: String((p && p.notes) || ''),
-        })).filter((r) => r.driverName);
-        if (!state.bulkRows.length) state.bulkError = "Couldn't find any driver records in that text — try adding a bit more detail.";
+        const fallbackCompany = activeDeliveryCompanies()[0] ? activeDeliveryCompanies()[0].name : '';
+        state.bulkRows = parseBulkTextLocally(text).map((r) => Object.assign(r, { companyName: companyByName(r.companyName) ? r.companyName : fallbackCompany }));
+        if (!state.bulkRows.length) state.bulkError = 'No driver rows found. Put one driver per line, or paste a table with a Driver or Name column.';
       } catch (e) {
-        const copy = {
-          not_granted: "AI parsing isn't allowed for this page right now.",
-          rate_limited: 'Too many requests right now — try again in a moment.',
-          invalid_json: "AI couldn't return clean data for that text — try simplifying it.",
-          prompt_too_large: "That's too much text at once — try pasting a smaller batch.",
-        };
-        state.bulkError = copy[e && e.code] || "Something went wrong parsing that text — try again.";
+        state.bulkError = "That text couldn't be read. Check it has one driver per line and try again.";
       } finally {
         state.bulkBusy = false;
         renderView();
@@ -6687,7 +6517,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     'entry-field': (el) => {
       const row = state.entryRows.find((r) => r.id === el.dataset.row);
       if (!row) return;
-      // The driver name field is free text with <datalist> suggestions — any
+      // The driver name field is free text with <datalist> suggestions - any
       // brand-new name typed here is created quietly when the row is saved.
       row[el.dataset.field] = el.type === 'number' ? Number(el.value) : el.value;
       renderView();
@@ -7090,10 +6920,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     },
   };
 
-
-  // ---------------------------------------------------------------
   // Address suggestions (works on every address box)
-  // ---------------------------------------------------------------
   // Any text input whose name ends in "address" (or has data-address) gets a
   // drop-down of Australian address suggestions from Photon, a free
   // OpenStreetMap search made for search-as-you-type. Picking one fills the
@@ -7258,7 +7085,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     const fn = CHANGE_HANDLERS[el.dataset.onchange];
     if (fn) fn(el, e);
   });
-  // ---- Settings: driver documents, notifications, security (Main Admins) ----------
+  // Settings: driver documents, notifications, security (Main Admins)
   const platformUi = { data: null, loading: false, error: '', running: false, types: null };
   const prefsUi = { data: null, loading: false };
   async function apiJson(path, method, body) {
@@ -7325,7 +7152,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
           <div class="field" style="margin-bottom:12px;"><label class="inline-check"><input type="checkbox" name="blockOverdueDrivers" ${c.blockOverdueDrivers ? 'checked' : ''}> Stop drivers with an expired required document from recording work</label></div>
           <button class="btn btn-primary" type="submit">Save reminder settings</button>
         </form>
-        <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border);display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+        <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
           <p class="helptext" style="margin:0;flex:1;min-width:240px;" id="ps-last-check">${esc(checkSummary(d.lastCheck))}</p>
           <button class="btn btn-sm" data-action="ps-run-check" ${platformUi.running ? 'disabled' : ''}>${platformUi.running ? 'Checking…' : 'Run the check now'}</button>
         </div>
@@ -7359,7 +7186,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       </div>`;
   }
 
-  // ---- My Account: which notifications reach me by email / text --------------------
+  // My Account: which notifications reach me by email / text
   async function loadPrefs(force) {
     if (prefsUi.loading || (prefsUi.data && !force)) return;
     prefsUi.loading = true;
@@ -7509,9 +7336,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     if (event.key === SESSION_KEY && !event.newValue && state.session) showLoginGate();
   });
 
-  // ---------------------------------------------------------------
   // Boot
-  // ---------------------------------------------------------------
   async function boot2() {
     document.getElementById('shell').classList.remove('hidden');
     startNotifications();
@@ -7574,26 +7399,18 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
         document.getElementById('gateRetry').addEventListener('click', () => location.reload());
       }
     }
-    // hot-reload support for the artifact host (state carried across republish, best-effort)
-    if (window.claude && window.claude.hot) {
-      try {
-        window.claude.hot.snapshot ? window.claude.hot.snapshot(() => ({ route: state.route })) : null;
-      } catch (e) {}
-    }
   }
 
-  // =================================================================
   // Labour roster (simple, separate from Drivers)
   //
   // A Labour entry is a name + mobile number + one or both work types
-  // (Delivery Person / Warehouse — the same person can be "multipurpose")
+  // (Delivery Person / Warehouse - the same person can be "multipurpose")
   // + a Company link. Creating one also creates its own mobile-number +
-  // PIN login in the same step — unlike Drivers, there's no separate
+  // PIN login in the same step - unlike Drivers, there's no separate
   // "grant login" action, since a Labour record without a login isn't
   // useful yet. Once logged in, a Labour person's "operation" is logging
   // their hours each day (see the Labour Work Log section below), which
   // feeds both Labour Logs review and the Invoice generator.
-  // =================================================================
   const labourUi = { search: '', tab: 'active' };
   const LABOUR_TYPE_LABEL = { delivery_person: 'Delivery Person', warehouse: 'Warehouse' };
   function labourCompanyLabel(l) {
@@ -7608,7 +7425,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
   // can show the worker's pay and the resulting margin alongside it.
   // A Labour-type company has one hourly bill rate (what it's charged),
   // regardless of what kind of work happens on a given day; a labour person
-  // has their own single hourly pay rate (what they're paid) — the two are
+  // has their own single hourly pay rate (what they're paid) - the two are
   // never the same figure, and the difference is the margin. `workType` is
   // accepted (and ignored) on the *ForType helpers purely so existing call
   // sites that still pass it keep working unchanged.
@@ -7625,20 +7442,18 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     return Number(labour.deliveryPayRate) || Number(labour.warehousePayRate) || 0;
   }
 
-  // =================================================================
-  // Rate Cards — per-company, per-labour-category, effective-dated rate
+  // Rate Cards - per-company, per-labour-category, effective-dated rate
   // tiers (Standard/Overtime/Saturday/Sunday/Public Holiday/Night/Casual),
   // tracked on BOTH sides (worker pay vs client billing) so margin can
   // always be shown. Each rateCards doc is one immutable version; adding a
-  // new one (rather than editing an old one) IS the rate-history record —
+  // new one (rather than editing an old one) IS the rate-history record -
   // resolveRateCard() always picks the version whose effectiveDate is the
   // latest one on/before the date the work happened, so a rate change
   // never rewrites an already-logged shift (that log snapshotted its own
-  // amounts at clock-out time — see 'labour-clock-out').
+  // amounts at clock-out time - see 'labour-clock-out').
   // When a company/category has no rate card at all yet, everything below
   // falls back to the flat companyBillRate()/labourPayRate() figures so a
   // simple one-rate setup (the common case) still works with zero setup.
-  // =================================================================
   const TIER_KEYS = ['standard', 'overtime', 'saturday', 'sunday', 'publicHoliday', 'night', 'casual'];
   const TIER_LABEL = { standard: 'Standard', overtime: 'Overtime', saturday: 'Saturday', sunday: 'Sunday', publicHoliday: 'Public Holiday', night: 'Night', casual: 'Casual' };
   function companyCategories(companyId) {
@@ -7659,7 +7474,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     return Number(card[key]) || 0;
   }
   // Which tier applies for a given calendar date, before any OT/night/casual
-  // refinement — a public holiday or weekend always wins over those.
+  // refinement - a public holiday or weekend always wins over those.
   function resolveDayTier(dateStr) {
     if ((state.settings.publicHolidays || []).includes(dateStr)) return 'publicHoliday';
     const dow = new Date(dateStr + 'T00:00:00').getDay();
@@ -7901,12 +7716,10 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     },
   });
 
-  // =================================================================
-  // Rate Cards — dated, per-company, per-labour-category rate tiers (see
+  // Rate Cards - dated, per-company, per-labour-category rate tiers (see
   // the big comment above summarizeShiftCost()). Each version is immutable
   // once saved; adding a new one for the same company+category is how you
   // record a rate change, and the list of versions IS the rate history.
-  // =================================================================
   const rateCardsUi = { companyId: '' };
   function rateCardHistoryRows(companyId, category) {
     return rateCardsFor(companyId, category);
@@ -7943,7 +7756,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     }).join('') : `<tr><td colspan="12"><div class="empty-state">No rate cards yet${rateCardsUi.companyId ? ' for this company' : ''} — add one below, or the flat "Hourly bill rate" / "Pay rate" on Companies/Labour is used instead.</div></td></tr>`;
     return `
       <div class="view-header">
-        <div><h1>Rate Cards</h1><div class="sub">Effective-dated Standard/Overtime/Saturday/Sunday/Public Holiday/Night/Casual rates, per company and labour category — shown as Worker Pay / Client Bill</div></div>
+        <div><h1>Rate cards</h1><div class="sub">Effective-dated Standard/Overtime/Saturday/Sunday/Public Holiday/Night/Casual rates, per company and labour category — shown as Worker Pay / Client Bill</div></div>
         <button class="btn btn-primary" data-action="rate-card-add">+ Add rate card</button>
       </div>
       <div class="toolbar">
@@ -8051,16 +7864,14 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     },
   });
 
-  // =================================================================
-  // Labour Shifts (rostering) — modelled on how Employment Hero's Rostering
+  // Labour Shifts (rostering) - modelled on how Employment Hero's Rostering
   // module works: an admin/manager schedules a labour person onto a shift
   // (date + start/end time + work type) ahead of time, with a live estimated
   // cost, and the shift stays a Draft until explicitly Published. Only a
   // Published shift for today shows up on the labour person's own Today
-  // screen for them to clock in against — a shift itself never carries
+  // screen for them to clock in against - a shift itself never carries
   // hours/pay, that only happens once someone clocks in and out (see the
   // Labour Work Log section below).
-  // =================================================================
   function timeToDecimal(t) {
     if (!t) return 0;
     const parts = String(t).split(':').map(Number);
@@ -8143,7 +7954,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     `).join('') : `<tr><td colspan="12"><div class="empty-state">No shifts in this range.</div></td></tr>`;
     return `
       <div class="view-header">
-        <div><h1>Labour Shifts</h1><div class="sub">Roster labour ahead of time — a shift must be Published before it shows on their phone</div></div>
+        <div><h1>Labour shifts</h1><div class="sub">Roster labour ahead of time — a shift must be Published before it shows on their phone</div></div>
         <button class="btn btn-primary" data-action="shift-add">+ Add shift</button>
       </div>
       <div class="card date-section" style="margin-bottom:16px;">
@@ -8261,18 +8072,16 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     },
   });
 
-  // =================================================================
   // Labour Work Log (how labour "operates" once logged in) + Invoices
   //
-  // A labour person logs their hours for the day — work type (only asked
+  // A labour person logs their hours for the day - work type (only asked
   // when they're set up as both Delivery Person and Warehouse), hours,
   // optional notes. A manager/admin reviews and approves/rejects it on
   // the Labour Logs page, the same Pending/Approved/Rejected pattern as
   // Driver Submissions. Approved, not-yet-invoiced logs are exactly what
-  // the Invoice generator pulls together to bill the Labour company —
+  // the Invoice generator pulls together to bill the Labour company -
   // this is the connected chain: Labour login -> Log Work -> Approval ->
   // Invoice.
-  // =================================================================
   function labourLogsBanner() {
     const pending = state.labourLogs.filter((g) => g.status === 'Pending').length;
     if (!pending) return '';
@@ -8380,7 +8189,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       <td class="tnum" style="white-space:nowrap;">${esc(s.startTime)}–${esc(s.endTime)}</td><td class="tnum">${s.estHours} hrs</td><td class="tnum">${fmtMoney(s.estPayCost)}</td>
     </tr>`).join('') : `<tr><td colspan="6"><div class="empty-state">No upcoming shifts scheduled.</div></td></tr>`;
     return `
-      <div class="view-header"><div><h1>My Shifts</h1></div></div>
+      <div class="view-header"><div><h1>My shifts</h1></div></div>
       <div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Company</th><th>Type</th><th>Time</th><th>Hours</th><th>Est. Pay</th></tr></thead><tbody>${body}</tbody></table></div>
     `;
   }
@@ -8394,7 +8203,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       <td>${g.status === 'Approved' ? '<span class="pill pill-paid">Approved</span>' : g.status === 'Rejected' ? '<span class="pill pill-cancelled">Rejected</span>' : '<span class="pill pill-pending">Pending</span>'}</td>
     </tr>`).join('') : `<tr><td colspan="6"><div class="empty-state">No logs yet.</div></td></tr>`;
     return `
-      <div class="view-header"><div><h1>My Logs</h1></div></div>
+      <div class="view-header"><div><h1>My logs</h1></div></div>
       <div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Type</th><th>Clocked</th><th>Hours</th><th>Pay</th><th>Status</th></tr></thead><tbody>${body}</tbody></table></div>
     `;
   }
@@ -8438,7 +8247,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
         ${recentAudit.map((a) => `<tr><td>${new Date(a.changedAt).toLocaleString()}</td><td>${esc(a.changedBy)}</td><td>${esc(a.field)}</td><td class="tnum">${fmtMoney(a.oldValue)}</td><td class="tnum">${fmtMoney(a.newValue)}</td><td class="wrap">${esc(a.reason)}</td></tr>`).join('')}
       </tbody></table></div>` : '';
     return `
-      <div class="view-header"><div><h1>Labour Logs</h1><div class="sub">Clocked hours, compared against the rostered shift where one exists</div></div></div>
+      <div class="view-header"><div><h1>Labour logs</h1><div class="sub">Clocked hours, compared against the rostered shift where one exists</div></div></div>
       <div class="toolbar">
         <select data-onchange="labour-log-filter">
           <option value="Pending" ${labourLogsUi.status === 'Pending' ? 'selected' : ''}>Pending</option>
@@ -8478,7 +8287,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     if (!log) return;
     if (log.invoiceId) { toast('This log is invoiced; its clock times are locked.', 'err'); return; }
     openModal(`
-      <div class="modal-head"><h3>Edit clock times — ${esc(log.labourName)} · ${esc(log.date)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <div class="modal-head"><h3>Clock times for ${esc(log.labourName)}, ${esc(log.date)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
       <p class="helptext" style="margin-bottom:12px;">Times are shown in your device's local timezone. Actual hours, bill amount and worker pay are recalculated. A reason is required and the changes are recorded in the audit log.</p>
       <form data-onsubmit="labour-log-edit-times-save" data-id="${logId}">
         <div class="field-row" style="margin-bottom:12px;">
@@ -8494,7 +8303,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     `, { wide: true });
   }
 
-  // Writes one immutable auditLog entry per changed field — used whenever an
+  // Writes one immutable auditLog entry per changed field - used whenever an
   // authorised manager manually overrides a computed rate/amount.
   async function writeAuditEntry(entityType, entityId, field, oldValue, newValue, reason) {
     await state.db.collection('auditLog').add({
@@ -8506,7 +8315,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     const log = state.labourLogs.find((g) => g.id === logId);
     if (!log) return;
     openModal(`
-      <div class="modal-head"><h3>Override rate — ${esc(log.labourName)} · ${esc(log.date)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <div class="modal-head"><h3>Rate for ${esc(log.labourName)}, ${esc(log.date)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
       <p class="helptext" style="margin-bottom:12px;">Computed from ${log.hours} hrs${log.tierLines ? ' (' + esc(tierBreakdownLabel(log.tierLines)) + ')' : ''}. Overriding replaces the amounts below and is recorded in the audit log with your name, the old and new values, and your reason.</p>
       <form data-onsubmit="labour-log-override-save" data-id="${logId}">
         <div class="field-row" style="margin-bottom:12px;">
@@ -8522,7 +8331,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     `);
   }
 
-  // ---------------- Invoices (bills a Labour company for approved hours) ----------------
+  // Invoices (bills a Labour company for approved hours)
   let invoiceDraft = null;
   function viewInvoices() {
     const rows = state.invoices.slice().sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -8568,8 +8377,8 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
   function invoicePreviewModal(companyId, from, to) {
     const company = state.companies.find((c) => c.id === companyId);
     const logs = state.labourLogs.filter((g) => g.companyId === companyId && g.status === 'Approved' && !g.invoiceId && g.date >= from && g.date <= to);
-    // The invoice always bills at the company's bill rate (g.rate/g.amount) —
-    // never the labour person's own pay rate — payAmount is carried along
+    // The invoice always bills at the company's bill rate (g.rate/g.amount) -
+    // never the labour person's own pay rate - payAmount is carried along
     // only so admin/manager can see the resulting margin before committing.
     const total = logs.reduce((s, g) => s + (Number(g.amount) || 0), 0);
     const payTotal = logs.reduce((s, g) => s + (Number(g.payAmount) || 0), 0);
@@ -8581,7 +8390,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     };
     const rowsHtml = logs.length ? logs.map((g) => `<tr><td>${g.date}</td><td>${esc(g.labourName)}</td><td>${esc(LABOUR_TYPE_LABEL[g.workType] || g.workType)}</td><td class="tnum">${g.hours}</td><td class="tnum">${fmtMoney(g.rate)}</td><td class="tnum">${fmtMoney(g.amount)}</td><td class="tnum">${fmtMoney(g.payAmount)}</td></tr>`).join('') : `<tr><td colspan="7"><div class="empty-state">No approved, uninvoiced hours in this range.</div></td></tr>`;
     openModal(`
-      <div class="modal-head"><h3>Invoice preview — ${esc(company ? company.name : '')}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <div class="modal-head"><h3>Invoice for ${esc(company ? company.name : '')}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
       <p class="helptext" style="margin-bottom:10px;">${esc(from)} – ${esc(to)}</p>
       <div class="table-wrap" style="max-height:320px;overflow-y:auto;">
         <table class="data"><thead><tr><th>Date</th><th>Labour</th><th>Type</th><th>Hours</th><th>Rate</th><th>Amount</th><th>Worker Pay</th></tr></thead><tbody>${rowsHtml}</tbody></table>
@@ -8594,7 +8403,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       </div>
     `, { wide: true });
   }
-  // ---- Invoice PDF ------------------------------------------------------
+  // Invoice PDF
   // jsPDF + AutoTable are served from /vendor and loaded only when needed.
   const scriptLoads = {};
   // The Excel library is large, so it is only loaded the first time it's needed.
@@ -8750,7 +8559,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     const payTotal = inv.lineItems.reduce((s, li) => s + (Number(li.payAmount) || 0), 0);
     const rowsHtml = inv.lineItems.map((li) => `<tr><td>${li.date}</td><td>${esc(li.labourName)}</td><td>${esc(LABOUR_TYPE_LABEL[li.workType] || li.workType)}</td><td class="tnum">${li.hours}</td><td class="tnum">${fmtMoney(li.rate)}</td><td class="tnum">${fmtMoney(li.amount)}</td><td class="tnum">${fmtMoney(li.payAmount)}</td></tr>`).join('');
     openModal(`
-      <div class="modal-head"><h3>${esc(inv.invoiceRef)} — ${esc(inv.companyName)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <div class="modal-head"><h3>${esc(inv.invoiceRef)}, ${esc(inv.companyName)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
       <p class="helptext" style="margin-bottom:10px;">${inv.periodFrom} – ${inv.periodTo} · <span class="pill ${inv.status === 'Paid' ? 'pill-paid' : inv.status === 'Sent' ? 'pill-other' : 'pill-pending'}">${esc(inv.status)}</span></p>
       <div class="table-wrap" style="max-height:320px;overflow-y:auto;">
         <table class="data"><thead><tr><th>Date</th><th>Labour</th><th>Type</th><th>Hours</th><th>Rate</th><th>Amount</th><th>Worker Pay</th></tr></thead><tbody>${rowsHtml}</tbody></table>
@@ -8973,7 +8782,6 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     },
   });
 
-  // =================================================================
   // Driver Daily Work Completion (separate driver login)
   //
   // A driver signs in on their own phone with their own mobile number + PIN
@@ -8982,15 +8790,14 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
   // one end-of-day report: which company they worked for, how many
   // deliveries they completed, how many failed, an optional proof-of-work
   // screenshot, and optional notes. This is deliberately NOT the same as
-  // Daily Entry (that stays the admin/manager-operated quick-entry grid) —
+  // Daily Entry (that stays the admin/manager-operated quick-entry grid) -
   // a driver's own submission sits in its own Pending/Approved/Rejected
   // queue and only becomes a real payment record (via the existing
   // commitEntryRows pipeline, so it gets the same duplicate check, payment
   // ref and Excel export as every other driver payment) once a manager
   // approves it.
-  // =================================================================
   // Downscales + JPEG-compresses an uploaded image client-side before it
-  // goes into the db capability's JSON document store — there's no file/blob
+  // goes into the db capability's JSON document store - there's no file/blob
   // storage on this platform, so the screenshot is kept as a data: URL, and
   // shrinking it first keeps documents (and the db) from bloating.
   function readAndCompressImage(file, maxWidth) {
@@ -9030,7 +8837,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     if (status === 'InProgress') return '<span class="pill pill-other">In progress</span>';
     return '<span class="pill pill-pending">Pending</span>';
   }
-  // Assigned-for-today drivers who haven't even started work yet — flagged on
+  // Assigned-for-today drivers who haven't even started work yet - flagged on
   // the Dashboard and the Driver Submissions page so a no-show is caught the
   // same day rather than discovered at end-of-week reconciliation.
   function missingSubmissionsToday() {
@@ -9038,7 +8845,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     return state.driverAssignments.filter((a) => a.date === today)
       .filter((a) => !state.driverSubmissions.find((s) => s.driverId === a.driverId && s.date === today));
   }
-  // Renders the shared Finish Work form — used both when a driver is
+  // Renders the shared Finish Work form - used both when a driver is
   // actively working (status 'InProgress') and when a rejected submission
   // needs correcting (isCorrection true reuses the exact same fields so the
   // driver never has to re-enter anything that wasn't flagged).
@@ -9063,8 +8870,8 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
           <div class="field" style="margin-bottom:14px;">
             <label class="field-label" style="font-size:0.95rem;">Vehicle used today</label>
             <select name="vehicle" required>
-              <option value="Car" ${defaultVehicle === 'Car' ? 'selected' : ''}>🚗 Car</option>
-              <option value="Van" ${defaultVehicle === 'Van' ? 'selected' : ''}>🚐 Van</option>
+              <option value="Car" ${defaultVehicle === 'Car' ? 'selected' : ''}>Car</option>
+              <option value="Van" ${defaultVehicle === 'Van' ? 'selected' : ''}>Van</option>
             </select>
           </div>
           ${routePrefilled ? '<p class="helptext" style="margin:0 0 8px;">Filled in from your Route page — change them if they\'re not right.</p>' : ''}
@@ -9079,7 +8886,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
           <div class="field" style="margin-bottom:16px;">
             <label class="field-label">Screenshot${s.screenshotRequired ? ' (required proof of deliveries)' : ' (optional proof of deliveries)'}</label>
             <input type="file" accept="image/*" name="screenshot" data-onchange="driver-screenshot-preview" ${s.screenshotRequired && !existing.screenshotDataUrl ? 'required' : ''}>
-            <img id="screenshotPreview" src="${existing.screenshotDataUrl || ''}" style="${existing.screenshotDataUrl ? '' : 'display:none;'}max-width:160px;margin-top:8px;border-radius:8px;border:1px solid var(--border);">
+            <img id="screenshotPreview" src="${existing.screenshotDataUrl || ''}" style="${existing.screenshotDataUrl ? '' : 'display:none;'}max-width:160px;margin-top:8px;border-radius:8px;border:1px solid var(--line);">
           </div>
           <div class="field"><label class="field-label">Notes (optional)</label><textarea name="notes" rows="2" placeholder="Anything the manager should know">${esc(existing.notes || '')}</textarea></div>
           <button class="btn btn-primary" type="submit" style="width:100%;font-size:1.1rem;padding:16px;margin-top:10px;">${isCorrection ? 'RESUBMIT' : 'FINISH WORK'}</button>
@@ -9087,7 +8894,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       </div>
     `;
   }
-  // Start Work / Finish Work state machine — five states keyed off today's
+  // Start Work / Finish Work state machine - five states keyed off today's
   // driverSubmissions doc for this driver:
   //   1. no doc                -> Start Work screen (uses today's assignment if any, else a manual company pick)
   //   2. status 'InProgress'   -> Finish Work form (delivered/failed/screenshot/failure reason/notes)
@@ -9168,12 +8975,12 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       return `<tr>
       <td>${s.date}</td><td>${esc(s.companyName)}${s.blockName ? ' · ' + esc(s.blockName) : ''}</td><td>${esc(s.vehicle || '—')}</td><td class="tnum">${s.delivered}</td><td class="tnum">${s.failed}</td>
       <td class="tnum">${s.status === 'InProgress' ? '—' : successRatePct(s.delivered, attempted) + '%'}</td>
-      <td>${s.screenshotDataUrl ? `<img src="${s.screenshotDataUrl}" data-action="view-screenshot" data-id="${s.id}" style="width:32px;height:32px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--border);">` : '—'}</td>
+      <td>${s.screenshotDataUrl ? `<img src="${s.screenshotDataUrl}" data-action="view-screenshot" data-id="${s.id}" style="width:32px;height:32px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--line);">` : '—'}</td>
       <td>${submissionStatusPill(s.status)}</td>
     </tr>`;
     }).join('') : `<tr><td colspan="8"><div class="empty-state">No submissions yet.</div></td></tr>`;
     return `
-      <div class="view-header"><div><h1>My Submissions</h1></div></div>
+      <div class="view-header"><div><h1>My submissions</h1></div></div>
       <div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Company / Block</th><th>Vehicle</th><th>Delivered</th><th>Failed</th><th>Success</th><th>Photo</th><th>Status</th></tr></thead><tbody>${body}</tbody></table></div>
     `;
   }
@@ -9195,7 +9002,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       <td class="tnum">${s.delivered}</td><td class="tnum">${s.failed}</td><td class="tnum">${attempted}</td>
       <td class="tnum">${s.status === 'InProgress' ? '—' : successRatePct(s.delivered, attempted) + '%'}</td>
       <td>${esc(s.failureReason || '—')}</td>
-      <td>${s.screenshotDataUrl ? `<img src="${s.screenshotDataUrl}" data-action="view-screenshot" data-id="${s.id}" style="width:32px;height:32px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--border);">` : '—'}</td>
+      <td>${s.screenshotDataUrl ? `<img src="${s.screenshotDataUrl}" data-action="view-screenshot" data-id="${s.id}" style="width:32px;height:32px;object-fit:cover;border-radius:6px;cursor:pointer;border:1px solid var(--line);">` : '—'}</td>
       <td class="wrap">${esc(s.notes || '')}</td>
       <td>${submissionStatusPill(s.status)}</td>
       <td style="white-space:nowrap;">${s.status === 'Pending'
@@ -9210,7 +9017,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
         ${recentAudit.map((a) => `<tr><td>${new Date(a.changedAt).toLocaleString()}</td><td>${esc(a.field)}</td><td class="tnum">${esc(a.oldValue)}</td><td class="tnum">${esc(a.newValue)}</td><td class="wrap">${esc(a.reason)}</td></tr>`).join('')}
       </tbody></table></div>` : '';
     return `
-      <div class="view-header"><div><h1>Driver Submissions</h1><div class="sub">Start Work / Finish Work delivery counts drivers submit from their own phones</div></div></div>
+      <div class="view-header"><div><h1>Driver submissions</h1><div class="sub">Start Work / Finish Work delivery counts drivers submit from their own phones</div></div></div>
       ${missingBanner}
       <div class="toolbar">
         <select data-onchange="driver-sub-filter">
@@ -9228,7 +9035,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     `;
   }
 
-  // ---------------- Delivery Blocks (named routes/zones drivers can be assigned to) ----------------
+  // Delivery Blocks (named routes/zones drivers can be assigned to)
   function viewDeliveryBlocks() {
     const rows = state.deliveryBlocks.filter((b) => b.active !== false);
     const body = rows.length ? rows.map((b) => `
@@ -9241,7 +9048,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       </tr>
     `).join('') : `<tr><td colspan="5"><div class="empty-state">No delivery blocks/routes yet.</div></td></tr>`;
     return `
-      <div class="view-header"><div><h1>Delivery Blocks</h1><div class="sub">Named routes/zones drivers can be assigned to each day</div></div>
+      <div class="view-header"><div><h1>Delivery blocks</h1><div class="sub">Named routes/zones drivers can be assigned to each day</div></div>
       <button class="btn btn-primary" data-action="block-add">+ Add block</button></div>
       <div class="table-wrap"><table class="data"><thead><tr><th>Ref</th><th>Name</th><th>Company</th><th>Notes</th><th>Actions</th></tr></thead><tbody>${body}</tbody></table></div>
     `;
@@ -9262,7 +9069,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     `);
   }
 
-  // ---------------- Driver Assignments (which driver covers which block, on which date) ----------------
+  // Driver Assignments (which driver covers which block, on which date)
   const assignUi = { date: todayStr() };
   function viewDriverAssignments() {
     const rows = state.driverAssignments.filter((a) => a.date === assignUi.date);
@@ -9272,7 +9079,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       </tr>
     `).join('') : `<tr><td colspan="4"><div class="empty-state">No assignments for this date.</div></td></tr>`;
     return `
-      <div class="view-header"><div><h1>Driver Assignments</h1><div class="sub">Assign a driver to a block/route for a day</div></div>
+      <div class="view-header"><div><h1>Driver assignments</h1><div class="sub">Assign a driver to a block/route for a day</div></div>
       <button class="btn btn-primary" data-action="assignment-add">+ Add assignment</button></div>
       <div class="card date-section" style="margin-bottom:16px;">
         <div class="date-section-inner">
@@ -9300,7 +9107,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     `);
   }
 
-  // ---------------- Driver Performance (success rate + failure-reason analytics over a range) ----------------
+  // Driver Performance (success rate + failure-reason analytics over a range)
   const driverPerfUi = { range: 'week', from: '', to: '' };
   function driverPerfRange() {
     const today = todayStr();
@@ -9333,7 +9140,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       <tr><td>${esc(reason)}</td><td class="tnum">${n}</td><td class="tnum">${totalFailed ? Math.round((n / totalFailed) * 1000) / 10 : 0}%</td></tr>
     `).join('') : `<tr><td colspan="3"><div class="empty-state">No failed deliveries in this range.</div></td></tr>`;
     return `
-      <div class="view-header"><div><h1>Driver Performance</h1><div class="sub">${fmtDateHuman(from)} – ${fmtDateHuman(to)}</div></div></div>
+      <div class="view-header"><div><h1>Driver performance</h1><div class="sub">${fmtDateHuman(from)} – ${fmtDateHuman(to)}</div></div></div>
       <div class="card date-section" style="margin-bottom:16px;">
         <div class="date-section-inner">
           <div><label class="field-label">Showing</label><div class="date-display">${fmtDateHuman(from)} – ${fmtDateHuman(to)}</div></div>
@@ -9357,7 +9164,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
     const driver = state.drivers.find((d) => d.id === driverId);
     if (!driver) return;
     openModal(`
-      <div class="modal-head"><h3>Grant portal login — ${esc(driver.name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <div class="modal-head"><h3>App login for ${esc(driver.name)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
       <p class="helptext" style="margin-bottom:12px;">Lets this driver sign in on their own phone (with their mobile number + PIN) to submit their daily delivery count — not secure authentication.</p>
       <form data-onsubmit="driver-grant-login-save" data-driver="${driverId}">
         <div class="field" style="margin-bottom:12px;"><label class="field-label">Mobile number</label><input type="tel" inputmode="numeric" name="mobile" required></div>
@@ -9388,7 +9195,7 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
       const sub = state.driverSubmissions.find((s) => s.id === el.dataset.id);
       if (!sub || !sub.screenshotDataUrl) return;
       openModal(`
-        <div class="modal-head"><h3>Screenshot — ${esc(sub.driverName)} · ${esc(sub.date)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+        <div class="modal-head"><h3>${esc(sub.driverName)}, ${esc(sub.date)}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
         <img src="${sub.screenshotDataUrl}" style="width:100%;border-radius:8px;display:block;">
       `, { wide: true });
     },
@@ -9596,87 +9403,6 @@ Rules: "block" is whatever block/route label the note gives, or "" if none is me
         createdAt: new Date().toISOString(), createdBy: state.session ? state.session.name : '',
       });
       await loadDriverAssignments(); assignUi.date = date; closeModal(); toast('Assignment added.', 'ok'); renderView();
-    },
-  });
-
-  // ---------------------------------------------------------------
-  // Full local data backup/restore. This works with the localStorage
-  // database used by ordinary static hosting. Backups contain sensitive
-  // operational data, so the user must initiate downloads/restores.
-  // ---------------------------------------------------------------
-  const BACKUP_COLLECTIONS = [
-    'settings', 'staff', 'drivers', 'companies', 'days', 'driverSubmissions',
-    'labour', 'labourShifts', 'labourLogs', 'invoices', 'rateCards', 'auditLog',
-    'deliveryBlocks', 'driverAssignments'
-  ];
-
-  async function exportFullBackup() {
-    try {
-      const backup = {
-        format: 'uma-management-backup',
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        note: 'Contains private business and staff data. Store securely.',
-        collections: {}
-      };
-      for (const name of BACKUP_COLLECTIONS) {
-        const result = await state.db.collection(name).get();
-        backup.collections[name] = result.docs.map((doc) => ({ id: doc.id, data: doc.data() }));
-      }
-      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'uma-management-backup-' + todayStr() + '.json';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast('Full backup downloaded. Keep it somewhere private.', 'ok');
-    } catch (err) {
-      toast('Backup failed: ' + (err && err.message ? err.message : err), 'err');
-    }
-  }
-
-  async function restoreFullBackup() {
-    if (state.remoteDb) {
-      toast('Direct backup restore is disabled in shared mode to protect existing cloud records. Use the reviewed local D1 importer instead.', 'err');
-      return;
-    }
-    const input = document.getElementById('backupFileInput');
-    const file = input && input.files && input.files[0];
-    if (!file) { toast('Choose a JSON backup file first.', 'err'); return; }
-    try {
-      const parsed = JSON.parse(await file.text());
-      if (!parsed || parsed.format !== 'uma-management-backup' || !parsed.collections || typeof parsed.collections !== 'object') {
-        throw new Error('This does not look like a valid UMA Management backup.');
-      }
-      const confirmed = await confirmDialog('Restore this backup? Existing local data in the listed collections will be replaced. Export a backup first if you need to keep current records.', { okLabel: 'Replace local data', danger: true });
-      if (!confirmed) return;
-      for (const name of BACKUP_COLLECTIONS) {
-        const collData = parsed.collections[name];
-        if (!Array.isArray(collData)) continue;
-        const current = await state.db.collection(name).get();
-        for (const doc of current.docs) await state.db.doc(name + '/' + doc.id).delete();
-        for (const row of collData) {
-          if (!row || typeof row.id !== 'string' || !row.id || !row.data || typeof row.data !== 'object') continue;
-          await state.db.doc(name + '/' + row.id).set(row.data);
-        }
-      }
-      input.value = '';
-      await loadAll();
-      state.session = null;
-      try { localStorage.removeItem('driverpay_session'); } catch (e) {}
-      toast('Backup restored. Please sign in again.', 'ok');
-      setTimeout(() => location.reload(), 700);
-    } catch (err) {
-      toast('Restore failed: ' + (err && err.message ? err.message : err), 'err');
-    }
-  }
-
-  Object.assign(ACTIONS, {
-    'backup-export': exportFullBackup,
-    'backup-import-open': () => {
-      const input = document.getElementById('backupFileInput');
-      if (input) { input.onchange = () => { if (input.files && input.files.length) restoreFullBackup(); }; input.click(); }
     },
   });
 

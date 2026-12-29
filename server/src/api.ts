@@ -1,4 +1,4 @@
-// UMA Management API — runs on AWS (Node.js on Amazon ECS, DynamoDB, S3).
+// UMA Management API - runs on AWS (Node.js on Amazon ECS, DynamoDB, S3).
 // Ported from the original Cloudflare Worker. Sign-in lives in auth.ts and the
 // permission rules in access.ts; every rule is enforced here on the server.
 import type { AppEnv } from './env.js';
@@ -47,7 +47,7 @@ export async function listDocs(env: Env, collection: string): Promise<Array<{ id
   return (await env.store.list(collection)).map((row) => ({ id: row.id, data: row.data }));
 }
 
-/** Save a document. For logins, the PIN/password goes to the private _auth record — never into the profile. */
+/** Save a document. For logins, the PIN/password goes to the private _auth record - never into the profile. */
 export async function saveDocument(env: Env, collection: string, id: string, data: any, mode: 'set' | 'update', _account?: Account) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Document data must be an object.');
   const existing = mode === 'update' ? await readDoc(env, collection, id) : null;
@@ -87,7 +87,7 @@ export async function saveDocument(env: Env, collection: string, id: string, dat
   return merged;
 }
 
-// ---- Route planner: reading parcel labels with AI ------------------------
+// Route planner: reading parcel labels with AI
 const LABEL_MODELS = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/google/gemma-3-12b-it'];
 // Second look for labels whose address couldn't be confirmed: a different
 // vision model (strong at reading text), then the others.
@@ -150,7 +150,7 @@ function parseLabels(text: string) {
   });
 }
 
-// ---- Route planner: AI address helper ------------------------------------
+// Route planner: AI address helper
 const ADDRESS_MODELS = ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/google/gemma-3-12b-it'];
 const ADDRESS_PROMPT = `You help an Australian delivery driver fix addresses so a map search can find them.
 The driver pastes an address (often messy: typos, words split across lines like "stre et", business names, unit numbers, missing state/postcode, ALL CAPS) or asks a question about it.
@@ -163,7 +163,7 @@ Rules:
 - Fill postcode/state only when you are confident; otherwise leave them empty.
 - Put business/centre names in "place", not in "address".
 - If the message is not about an address, reply briefly and return "candidates":[].`;
-// ---- General in-app AI helper ----------------------------------------------
+// General in-app AI helper
 const HELP_MODELS = ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/meta/llama-3.1-8b-instruct-fast'];
 // Things the assistant can do for the user. The app only offers the ones the
 // user's role can use, and every one is shown as a button the user must tap.
@@ -253,7 +253,7 @@ function parseAddressReply(text: string) {
   return { reply: clean(data?.reply, 600) || (candidates.length ? 'Here is my best guess:' : 'I could not work out an address from that.'), candidates };
 }
 
-// ---- Route planner: address lookup ---------------------------------------
+// Route planner: address lookup
 // Addresses are turned into map points with the Google Geocoding API (key kept
 // as the GOOGLE_MAPS_API_KEY secret). Every successful lookup is cached in the
 // internal 'geocache' collection (not exposed through /api/data), so the same
@@ -335,7 +335,7 @@ async function labourSiteError(env: Env, companyId: string, location: any, actio
   return null;
 }
 
-// ---- Read rules --------------------------------------------------------------
+// Read rules
 type Ctx = { ownDriver: any; ownLabour: any; scope: Scope | null };
 
 function canManagePortalLogin(account: Account, role: unknown) {
@@ -418,7 +418,7 @@ function publicView(collection: string, data: any, account: Account, ctx: Ctx) {
   return out;
 }
 
-// ---- Write rules (role level; record-level checks are in the routes below) ----
+// Write rules (role level; record-level checks are in the routes below)
 function canWrite(account: Account, collection: string, method: string) {
   const role = account.role;
   const verb = method.toUpperCase();
@@ -482,7 +482,7 @@ async function driverWorkBlocked(env: Env, account: Account, ctx: Ctx, collectio
   return '';
 }
 
-// ---- The API ---------------------------------------------------------------------
+// The API
 async function api(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
