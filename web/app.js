@@ -7318,7 +7318,11 @@
 
       <div class="card" style="margin-bottom:18px;" id="ps-notifications">
         <h3 style="margin-bottom:4px;">Notification defaults</h3>
-        <p class="helptext" style="margin:0 0 14px;">What everyone gets by email or text unless they change it on their My Account page. Notices always appear in the app.${d.emailAvailable ? '' : ' <strong>Email isn\u2019t connected yet</strong> — add the SendGrid key to send emails.'}${d.smsAvailable ? '' : ' Text messages are off (they cost about 5c each); turn on SMS_ENABLED to use them.'}</p>
+        <p class="helptext" style="margin:0 0 14px;">What everyone gets by email or text unless they change it on their My account page. Notices always appear in the app.${d.smsAvailable ? '' : ' Text messages are off (they cost about 5c each).'}</p>
+        ${d.emailAvailable
+          ? `<div class="banner ${d.email && d.email.testSender ? 'banner-warn' : 'banner-ok'}"><strong>${d.email && d.email.testSender ? 'Emails only reach your own Resend inbox for now' : `Emails are sent from ${esc(d.email ? d.email.from : '')}`}</strong><span>${d.email && d.email.testSender ? 'Verify your domain in Resend and set MAIL_FROM in Cloudflare (for example office@yourdomain.com) so drivers and staff get them.' : 'Sent through Resend.'}</span></div>`
+          : '<div class="banner banner-warn"><strong>Email isn\u2019t set up yet</strong><span>Add your Resend API key in Cloudflare as RESEND_API_KEY. Until then sign-in codes and reminders can\u2019t be emailed.</span></div>'}
+        <div style="margin:0 0 14px;"><button type="button" class="btn btn-sm" data-action="ps-test-email">Send a test email to me</button></div>
         <form data-onsubmit="ps-notifications-save">
           <div class="table-wrap" style="margin-bottom:12px;"><table class="data compact-table"><thead><tr><th>When</th><th class="num">Email</th><th class="num">Text</th></tr></thead><tbody>${notifRows}</tbody></table></div>
           <button class="btn btn-primary" type="submit">Save notification defaults</button>
@@ -7389,6 +7393,12 @@
     'ps-types-save': () => {
       if (platformUi.types.some((t) => !String(t.label || '').trim())) { toast('Give every document type a name.', 'err'); return; }
       savePlatform({ compliance: { documentTypes: platformUi.types } }, 'Document types saved.');
+    },
+    'ps-test-email': async (el) => {
+      el.disabled = true;
+      try { const r = await apiJson('/api/settings/test-email', 'POST', {}); toast(`Test email sent to ${r.to}.`, 'ok'); }
+      catch (e) { toast(e.message, 'err'); }
+      finally { el.disabled = false; }
     },
     'ps-run-check': async () => {
       platformUi.running = true; renderView();

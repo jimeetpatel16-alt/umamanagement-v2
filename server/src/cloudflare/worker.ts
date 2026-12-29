@@ -18,7 +18,7 @@ type Bindings = {
   EVIDENCE: R2Bucket;
   ASSETS: { fetch(req: Request): Promise<Response> };
   AI?: AiRunner;
-  SENDGRID_API_KEY?: string; MAIL_FROM?: string; MAIL_FROM_NAME?: string;
+  RESEND_API_KEY?: string; SENDGRID_API_KEY?: string; MAIL_FROM?: string; MAIL_FROM_NAME?: string;
   APP_ENCRYPTION_KEY?: string; PUBLIC_URL?: string; GOOGLE_MAPS_API_KEY?: string; SESSION_DAYS?: string;
 };
 type Ctx = { waitUntil(p: Promise<unknown>): void };
@@ -66,12 +66,12 @@ async function build(b: Bindings, origin?: string) {
   return env;
 }
 
-// Without a SendGrid key, emails can't be sent: note them in the Worker log
+// Without a Resend key, emails can't be sent: note them in the Worker log
 // (visible only to the Cloudflare account owner) so nothing is lost silently.
 function mailer(b: Bindings) {
-  const m = makeMailer(b.SENDGRID_API_KEY, b.MAIL_FROM, b.MAIL_FROM_NAME);
+  const m = makeMailer({ resendKey: b.RESEND_API_KEY, sendgridKey: b.SENDGRID_API_KEY, from: b.MAIL_FROM, fromName: b.MAIL_FROM_NAME });
   if (m.enabled) return m;
-  return { ...m, async send(x: Parameters<typeof m.send>[0]) { m.sent.length = 0; console.log('EMAIL NOT SENT (no SENDGRID_API_KEY):', JSON.stringify({ to: x.to, subject: x.subject, text: x.text })); return true; } };
+  return { ...m, async send(x: Parameters<typeof m.send>[0]) { m.sent.length = 0; console.log('EMAIL NOT SENT (no RESEND_API_KEY):', JSON.stringify({ to: x.to, subject: x.subject, text: x.text })); return true; } };
 }
 
 function withHeaders(res: Response, env: AppEnv | null, isHtml: boolean) {

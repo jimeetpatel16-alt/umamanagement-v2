@@ -1,4 +1,4 @@
-// Notifications: in the app (bell), by email (SendGrid) and optionally by SMS
+// Notifications: in the app (bell), by email (Resend) and optionally by SMS
 // (Amazon SNS). Who gets what is decided here; each person can turn email/SMS
 // off per type on their My Account page, and Main Admins set the defaults.
 import type { AppEnv } from './env.js';

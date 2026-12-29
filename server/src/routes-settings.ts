@@ -50,6 +50,7 @@ function cleanPrefs(b: any) {
 }
 
 export async function settingsRoutes(request: Request, env: AppEnv, path: string, method: string) {
+  if (path === '/api/settings/test-email' && method === 'POST') return testEmail(request, env);
   if (path !== '/api/settings/platform') return null;
   const account = await currentAccount(request, env);
   if (!account) return fail('Sign in required.', 401);
@@ -61,6 +62,7 @@ export async function settingsRoutes(request: Request, env: AppEnv, path: string
       security: await securitySettings(env),
       notifications: { defaults: cleanPrefs(cfg.notifications), types: EVENT_TYPES },
       smsAvailable: !!env.sms, emailAvailable: env.mail.enabled,
+      email: { provider: env.mail.provider, from: env.mail.from, testSender: env.mail.from === 'onboarding@resend.dev' },
       lastCheck: (await env.store.get('_jobs', 'last-daily'))?.data || null, timeZone: TIME_ZONE,
     };
   };
@@ -83,4 +85,18 @@ export async function settingsRoutes(request: Request, env: AppEnv, path: string
   await env.store.put('settings', 'config', cfg);
   await logActivity(env, account, { action: 'settings_changed', entity: 'settings', entityId: 'config', summary: `${account.name} changed ${changed.join(', ') || 'settings'}`, companyIds: [] });
   return json({ ok: true, ...(await read()) });
+}
+
+// Sends a short email to the signed-in admin, to check the email set-up works.
+async function testEmail(request: Request, env: AppEnv) {
+  const account = await currentAccount(request, env);
+  if (!account) return fail('Sign in required.', 401);
+  if (account.role !== 'admin' || !account.adminPermissions.includes('settings.manage')) return fail('Only Main Admins with settings access can do this.', 403);
+  const profile = (await env.store.get('staff', account.id))?.data || {};
+  const to = String(profile.email || '').trim();
+  if (!to) return fail('Add your email address on your login first (Users and access), then try again.', 400);
+  if (!env.mail.enabled) return fail('Email isn\u2019t set up yet. Add RESEND_API_KEY in Cloudflare (Settings > Variables and secrets).', 400);
+  const ok = await env.mail.send({ to, subject: 'Test email from UMA Management', text: `This is a test from UMA Management. If you're reading it, emails are working.\n\nSent from ${env.mail.from} through ${env.mail.provider === 'resend' ? 'Resend' : 'SendGrid'}.` });
+  if (!ok) return fail(env.mail.provider === 'resend' ? 'Resend refused the email. Check the API key, and that the sending domain is verified in Resend.' : 'The email could not be sent. Check the email settings.', 502);
+  return json({ ok: true, to });
 }
