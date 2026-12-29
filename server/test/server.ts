@@ -12,7 +12,7 @@ import { startServer } from '../src/index.js';
 import type { AppEnv } from '../src/env.js';
 import { testClock } from './clock.js';
 import { startDynalite } from './helpers.js';
-import { Client, completeSetup, login } from './client.js';
+import { Client, completeSetup, finishSignIn, login, useMailbox } from './client.js';
 
 export const ADMIN_PW = 'Str0ng!Passphrase#2026';
 
@@ -26,20 +26,21 @@ export async function startTestServer(opts: { dynamo?: boolean; extra?: Partial<
     config: { storageName: 'test', sessionDays: 7, googleMapsKey: '', publicUrl: 'http://localhost', cronSecret: 'cron-secret', encryptionKey: 'ab'.repeat(32), webDir: join(import.meta.dirname, '..', '..', 'web'), isProduction: false },
     ...opts.extra,
   };
+  useMailbox(() => env.mail.sent);
   const server: Server = await startServer(env, 0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     env, base, blobs,
     async close() { await new Promise<void>((r) => server.close(() => r())); await dyn?.close(); },
-    /** Creates the first Main Admin (with 2FA) and returns a signed-in client. */
+    /** Creates the first Main Admin (with the emailed code) and returns a signed-in client. */
     async firstAdmin() {
       const c = new Client(base);
       const r = await c.post('/api/auth/signup', { name: 'Jimeet Patel', mobile: '0400000001', email: 'owner@example.com', password: ADMIN_PW });
-      const done = await completeSetup(c, r.data.ticket, r.data.needs, '0400000001', ADMIN_PW);
+      const done = await finishSignIn(c, r, '0400000001', { newPassword: ADMIN_PW });
       if (!done.data.user) throw new Error('first admin failed ' + JSON.stringify(done.data));
       return c;
     },
-    /** Admin creates an elevated login, the person opens the invite link and sets password + 2FA. */
+    /** Admin creates an elevated login, the person opens the invite link, sets a password and enters the emailed code. */
     async inviteAndJoin(admin: Client, profile: Record<string, unknown>, password = 'An0ther!Secure#Pass') {
       const created = await admin.post('/api/data/staff', profile);
       if (created.status !== 201) throw new Error('create login failed ' + JSON.stringify(created.data));

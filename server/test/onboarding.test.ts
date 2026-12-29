@@ -2,7 +2,7 @@
 // submit → review → approve, plus every rule and isolation check on the way.
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Client } from './client.js';
+import { Client, lastCode } from './client.js';
 import { startTestServer } from './server.js';
 
 const PDF = new TextEncoder().encode('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n');
@@ -76,9 +76,15 @@ describe('driver onboarding', () => {
     const c = new Client(t.base);
     const r = await c.post('/api/register', { name: 'Late Verifier', email: 'late@example.com', mobile: '0411999000', password: 'Delivery!Route#78', companyId: id.A, consent: true });
     assert.equal(r.status, 201);
-    const s = await new Client(t.base).post('/api/auth/login', { identifier: 'late@example.com', secret: 'Delivery!Route#78' });
-    assert.equal(s.data.verify, true);
+    const c2 = new Client(t.base);
+    const s = await c2.post('/api/auth/login', { identifier: 'late@example.com', secret: 'Delivery!Route#78' });
+    assert.equal(s.data.via, 'email');
     assert.equal(s.data.user, undefined);
+    // The emailed sign-in code also confirms the address.
+    const ok = await c2.post('/api/auth/mfa', { ticket: s.data.ticket, code: lastCode('late@example.com') });
+    assert.equal(ok.status, 200);
+    const all = (await admin.get('/api/data/staff')).data.docs.map((d: any) => d.data);
+    assert.equal(all.find((p: any) => p.email === 'late@example.com').emailVerified, true);
   });
 
   it('profile sections are checked, and progress moves the status on', async () => {

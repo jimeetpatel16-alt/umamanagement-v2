@@ -13,7 +13,7 @@ import { FsBlobStore } from '../src/blobs/fs.js';
 import { makeMailer } from '../src/mail.js';
 import { startServer } from '../src/index.js';
 import type { AppEnv } from '../src/env.js';
-import { Client, login, pinLogin, completeSetup } from './client.js';
+import { Client, login, pinLogin, finishSignIn, useMailbox } from './client.js';
 import { testClock } from './clock.js';
 import { startDynalite } from './helpers.js';
 
@@ -34,6 +34,7 @@ function suite(label: string, makeStore: (blobs: FsBlobStore) => Promise<AppEnv[
       env = testEnv(await makeStore(blobs), blobs, {
         AI: { run: async (model: string) => ({ response: JSON.stringify({ rows: [{ block: '59', name: 'urvik patel', parcels: 65 }], model }) }) },
       });
+      useMailbox(() => env.mail.sent);
       server = await startServer(env, 0);
       base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     });
@@ -53,12 +54,13 @@ function suite(label: string, makeStore: (blobs: FsBlobStore) => Promise<AppEnv[
       admin = new Client(base);
       assert.equal((await admin.get('/api/auth/status')).data.hasAccounts, false);
       assert.equal((await admin.post('/api/auth/signup', { name: 'Jimeet Patel', mobile: '0400 000 001', password: 'short' })).status, 400);
+      assert.match((await admin.post('/api/auth/signup', { name: 'Jimeet Patel', mobile: '0400 000 001', password: 'Str0ng!Passphrase#2026' })).data.error, /email/, 'an email is needed for sign-in codes');
       const r = await admin.post('/api/auth/signup', { name: 'Jimeet Patel', mobile: '0400 000 001', email: 'owner@example.com', password: 'Str0ng!Passphrase#2026' });
       assert.equal(r.status, 200);
-      assert.deepEqual(r.data.needs, ['totp']);
-      const done = await completeSetup(admin, r.data.ticket, r.data.needs, '0400000001', 'unused');
+      assert.equal(r.data.via, 'email', 'a sign-in code is emailed straight away');
+      assert.equal(r.data.email, 'o****@example.com');
+      const done = await finishSignIn(admin, r, '0400000001');
       assert.equal(done.data.user.role, 'admin');
-      assert.equal(done.data.recoveryCodes.length, 10);
       assert.equal((await new Client(base).post('/api/auth/signup', { name: 'X', mobile: '0400000009', password: 'Str0ng!Passphrase#2026' })).status, 409);
       assert.equal((await admin.get('/api/auth/me')).data.user.name, 'Jimeet Patel');
     });

@@ -36,11 +36,38 @@ export const authenticator = new Map<string, string>();
 /** A fresh code each call: codes can't be reused, so move the test clock to the next 30-second step first. */
 export function nextCode(secret: string) { advance(31_000); return totpCode(secret, currentStep(testNow())); }
 
-/**
- * Sign in like a person would: identifier + password/PIN, then (for admin-type
- * accounts) first-time setup or the authenticator code.
- */
-export async function login(base: string, identifier: string, secret: string, opts: { newPassword?: string; pick?: (a: any) => boolean } = {}) {
+/** Emails the test server has "sent"; set by startTestServer. */
+let mailbox: () => Array<{ to: string; subject: string; text: string }> = () => [];
+export function useMailbox(fn: typeof mailbox) { mailbox = fn; }
+/** The newest emailed sign-in code (to one address, if given). */
+export function lastCode(to?: string) {
+  const mail = mailbox().filter((m) => /^\d{6} is your/.test(m.subject) && (!to || m.to === to)).pop();
+  if (!mail) throw new Error('no sign-in code was emailed' + (to ? ' to ' + to : ''));
+  return mail.subject.slice(0, 6);
+}
+
+type Opts = { newPassword?: string; pick?: (a: any) => boolean; email?: string };
+
+/** Follows the sign-in steps the server asks for until there's a session. */
+export async function finishSignIn(c: Client, r: any, identifier: string, opts: Opts = {}) {
+  for (let i = 0; i < 6; i++) {
+    if (r.status !== 200) throw new Error(`sign-in step failed ${r.status} ${JSON.stringify(r.data)}`);
+    const d = r.data;
+    if (d.user) return r;
+    if (d.setup) r = await c.post('/api/auth/setup/password', { ticket: d.ticket, password: opts.newPassword || 'Str0ng!Passphrase#2026' });
+    else if (d.needEmail) r = await c.post('/api/auth/mfa/email', { ticket: d.ticket, email: opts.email || `${String(identifier).replace(/[^a-z0-9]/gi, '').toLowerCase()}@test.example` });
+    else if (d.mfa && d.via === 'email') r = await c.post('/api/auth/mfa', { ticket: d.ticket, code: lastCode() });
+    else if (d.mfa) {
+      const key = authenticator.get(identifier);
+      if (!key) throw new Error('no authenticator secret for ' + identifier);
+      r = await c.post('/api/auth/mfa', { ticket: d.ticket, code: nextCode(key) });
+    } else throw new Error('unexpected sign-in step ' + JSON.stringify(d));
+  }
+  throw new Error('sign-in did not finish');
+}
+
+/** Sign in like a person would: identifier + password/PIN, then the emailed code (or app code). */
+export async function login(base: string, identifier: string, secret: string, opts: Opts = {}) {
   const c = new Client(base);
   let r = await c.post('/api/auth/login', { identifier, secret });
   if (r.data?.choose) {
@@ -48,31 +75,26 @@ export async function login(base: string, identifier: string, secret: string, op
     r = await c.post('/api/auth/login', { identifier, secret, staffId: pick.id });
   }
   if (r.status !== 200) throw new Error(`login failed ${r.status} ${JSON.stringify(r.data)}`);
-  if (r.data.setup) r = await completeSetup(c, r.data.ticket, r.data.needs, identifier, opts.newPassword || 'Str0ng!Passphrase#2026');
-  else if (r.data.mfa) {
-    const secretKey = authenticator.get(identifier);
-    if (!secretKey) throw new Error('no authenticator secret for ' + identifier);
-    r = await c.post('/api/auth/mfa', { ticket: r.data.ticket, code: nextCode(secretKey) });
-  }
-  if (r.status !== 200 || !r.data.user) throw new Error(`login step failed ${r.status} ${JSON.stringify(r.data)}`);
+  r = await finishSignIn(c, r, identifier, opts);
   (c as any).user = r.data.user;
   (c as any).recoveryCodes = r.data.recoveryCodes;
   return c;
 }
 
+/** Invite or first-time setup: set the password, then the second step. */
 export async function completeSetup(c: Client, ticket: string, needs: string[], identifier: string, password: string) {
-  let t = ticket;
-  if (needs.includes('password')) {
-    const p = await c.post('/api/auth/setup/password', { ticket: t, password });
-    if (p.status !== 200) throw new Error('setup password ' + JSON.stringify(p.data));
-    if (p.data.user) return p;
-    if (p.data.ticket) t = p.data.ticket;
-    if (!p.data.needs?.includes('totp')) return p;
-  }
-  const s = await c.post('/api/auth/setup/totp', { ticket: t });
-  if (s.status !== 200) throw new Error('setup totp ' + JSON.stringify(s.data));
+  const r = needs.includes('password') ? await c.post('/api/auth/setup/password', { ticket, password }) : { status: 200, data: { setup: false } };
+  return finishSignIn(c, r, identifier, { newPassword: password });
+}
+
+/** Switch a signed-in account to an authenticator app (as in My account). */
+export async function useAuthenticatorApp(c: Client, identifier: string, password: string) {
+  const s = await c.post('/api/auth/totp/start', { password });
+  if (s.status !== 200) throw new Error('totp start ' + JSON.stringify(s.data));
   authenticator.set(identifier, s.data.secret);
-  return c.post('/api/auth/setup/totp/confirm', { ticket: t, code: totpCode(s.data.secret, currentStep(testNow())) });
+  const r = await c.post('/api/auth/totp/confirm', { code: nextCode(s.data.secret) });
+  if (r.status !== 200) throw new Error('totp confirm ' + JSON.stringify(r.data));
+  return r.data.recoveryCodes as string[];
 }
 
 /** Original mobile + 4-digit PIN sign-in (drivers and labour). */

@@ -1,9 +1,11 @@
 // Sign-in, two-factor authentication, sessions, invites and password resets.
 //
-// Admin, Manager, Staff and Sub-Admin logins need a strong password AND an
-// authenticator-app code. Accounts that still use an old 4-digit PIN are taken
-// through a one-time setup (new password + authenticator) after the PIN.
-// Drivers and Labour can sign in with a password or their existing PIN.
+// Everyone signs in in two steps: password (or a driver's PIN), then a 6-digit
+// one-time code emailed to them. Anyone can switch to an authenticator app in
+// My account instead. Admin, Manager, Staff and Sub-Admin logins need a strong
+// password; accounts still on an old 4-digit PIN set one after the PIN.
+// An account with no email address is asked for one at sign-in, and the code
+// sent to it confirms the address.
 import type { AppEnv } from './env.js';
 import { Account, ELEVATED_ROLES, isElevated, safeAccount, staffPages, SUBADMIN_PERMISSIONS, ADMIN_PERMISSIONS } from './access.js';
 import { decrypt, encrypt, hashPassword, hashPin, randomDigits, randomToken, sha256, verifyPassword, verifyPin } from './security/crypto.js';
@@ -29,6 +31,7 @@ export type AuthRow = {
   totpPendingEnc?: string;   // during setup
   totpLastStep?: number;
   recovery?: string[];       // sha256 of unused one-time recovery codes
+  mfaMethod?: 'email' | 'totp';
   active: number;
   failedAttempts: number;
   lockedUntil: string | null;
@@ -173,7 +176,9 @@ export async function accountResponse(env: AppEnv, account: Account) {
     companyIds: account.role === 'subadmin' ? account.companyIds : undefined,
     permissions: account.role === 'subadmin' ? account.permissions : account.role === 'admin' ? account.adminPermissions : undefined,
     subcontractorName: account.subcontractorName || undefined,
-    mfaEnabled: !!auth?.totpEnc,
+    mfaEnabled: true,
+    mfaMethod: auth?.totpEnc && auth.mfaMethod !== 'email' ? 'totp' : 'email',
+    recoveryCodesLeft: (auth?.recovery || []).length,
     hasPassword: !!auth?.pwHash,
     idleMinutes: isElevated(account) ? sec.idleMinutes : null,
   };
@@ -227,22 +232,55 @@ export async function securityAlert(env: AppEnv, staffId: string, title: string,
   } catch (e) { console.warn('security alert failed', e); }
 }
 
-/** After the password/PIN is right: finish sign-in, or go on to 2FA / first-time setup. */
+/** After the password/PIN is right: set a password if still on a PIN (admin-type), then the second step. */
 async function afterFirstFactor(request: Request, env: AppEnv, staffId: string, row: AuthRow) {
   const profile = (await env.store.get('staff', staffId))?.data;
   if (!profile || profile.active === false || profile.active === 0) return fail('This account is inactive. Contact your administrator.', 403);
   const account = safeAccount(staffId, profile);
-  if (!isElevated(account)) {
-    if (profile.emailVerified === false && profile.email) {
-      const { sendVerifyCode } = await import('./routes-onboarding.js');
-      await sendVerifyCode(env, staffId, profile);
-      return json({ verify: true, ticket: await issueTicket(env, staffId, 'verify', 60 * 60), email: maskEmail(profile.email) });
-    }
-    return createSession(request, env, account);
+  if (isElevated(account) && !row.pwHash) return json({ setup: true, needs: ['password'], ticket: await issueTicket(env, staffId, 'setup', 20 * 60), name: account.name });
+  return secondFactor(env, staffId, row, profile);
+}
+
+// Emailed one-time codes
+const CODE_TTL = 10 * 60;
+const RESEND_AFTER = 30;
+const MAX_SENDS = 5;
+const usesApp = (row: AuthRow) => !!row.totpEnc && row.mfaMethod !== 'email';
+
+/** Start the second step: an authenticator code, or a code emailed now. */
+export async function secondFactor(env: AppEnv, staffId: string, row: AuthRow, profile: any) {
+  const name = String(profile?.name || '');
+  if (usesApp(row)) return json({ mfa: true, via: 'totp', ticket: await issueTicket(env, staffId, 'mfa', 10 * 60), name });
+  const email = normEmail(profile?.email);
+  const token = await issueTicket(env, staffId, 'mfa', 20 * 60, { via: 'email', sends: 0 });
+  if (!validEmail(email)) return json({ needEmail: true, ticket: token, name });
+  const sent = await emailCode(env, token, email, name);
+  if (!sent.ok) return sent.response!;
+  return json({ mfa: true, via: 'email', email: maskEmail(email), ticket: token, name, recovery: (row.recovery || []).length > 0 });
+}
+
+async function emailCode(env: AppEnv, token: string, email: string, name: string): Promise<{ ok: boolean; response?: Response }> {
+  const id = sha256(token);
+  const doc = await env.store.get(TICKETS, id);
+  if (!doc) return { ok: false, response: fail('This sign-in has expired. Start again.', 401, { restart: true }) };
+  const t = doc.data;
+  const now = env.clock().getTime();
+  if ((t.sends || 0) >= MAX_SENDS) return { ok: false, response: fail('Too many codes sent. Start again in a few minutes.', 429, { restart: true }) };
+  if (t.sentAt && now - Date.parse(t.sentAt) < RESEND_AFTER * 1000) {
+    const wait = Math.ceil((RESEND_AFTER * 1000 - (now - Date.parse(t.sentAt))) / 1000);
+    return { ok: false, response: fail(`Wait ${wait} seconds before asking for another code.`, 429) };
   }
-  const needs = [...(!row.pwHash ? ['password'] : []), ...(!row.totpEnc ? ['totp'] : [])];
-  if (needs.length) return json({ setup: true, needs, ticket: await issueTicket(env, staffId, 'setup', 20 * 60), name: account.name });
-  return json({ mfa: true, ticket: await issueTicket(env, staffId, 'mfa', 10 * 60), name: account.name });
+  const code = randomDigits(6);
+  const business = String(((await env.store.get('settings', 'config'))?.data || {}).businessName || 'UMA Management');
+  const ok = await env.mail.send({
+    to: email,
+    subject: `${code} is your ${business} sign-in code`,
+    text: `Hi ${name.split(' ')[0] || 'there'},\n\nYour sign-in code is ${code}. It works for 10 minutes.\n\nIf you didn't just try to sign in, someone may know your password or PIN. Change it, or tell your administrator.\n\n${business}`,
+  });
+  if (!ok) return { ok: false, response: fail('We couldn\u2019t email your code just now. Try again in a minute.', 502) };
+  const expiresAt = Math.floor(now / 1000) + Math.max(CODE_TTL, 60);
+  await env.store.put(TICKETS, id, { ...t, codeHash: sha256(id + ':' + code), codeExpires: new Date(now + CODE_TTL * 1000).toISOString(), sentAt: new Date(now).toISOString(), sends: (t.sends || 0) + 1, sentTo: email, attempts: 0 }, { expiresAt });
+  return { ok: true };
 }
 
 async function signIn(request: Request, env: AppEnv, identifier: string, secret: string, staffId?: string) {
@@ -351,7 +389,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     const email = normEmail(body?.email);
     const password = String(body?.password || '');
     if (!name || mobile.length < 8 || mobile.length > 15) return fail('Enter your name and a valid mobile number.');
-    if (email && !validEmail(email)) return fail('Enter a valid email address.');
+    if (!validEmail(email)) return fail('Enter your email address. Sign-in codes are sent to it.');
     const profile = { name, mobile, email, role: 'admin', active: true, createdAt: env.clock().toISOString() };
     const problem = passwordProblem(password, personalBits(profile));
     if (problem) return fail(problem);
@@ -360,7 +398,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     await env.store.put('staff', id, profile, { createdAt: profile.createdAt });
     await syncAuthFromProfile(env, id, profile, { password }, profile.createdAt);
     await logActivity(env, { id, name, role: 'admin' }, { action: 'create', entity: 'staff', entityId: id, summary: `${name} created the first Main Admin account`, companyIds: [], ip: clientIp(request) });
-    return json({ setup: true, needs: ['totp'], ticket: await issueTicket(env, id, 'setup', 20 * 60), name });
+    return secondFactor(env, id, (await getAuth(env, id))!, profile);
   }
 
   if (path === '/api/auth/login' && method === 'POST') {
@@ -371,34 +409,120 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     return signIn(request, env, identifier, secret, body?.staffId ? String(body.staffId) : undefined);
   }
 
+  if (path === '/api/auth/mfa/email' && method === 'POST') {
+    // No email on the account yet: take one, and the code sent to it proves it.
+    const body = await jsonBody(request);
+    const t = await readTicket(env, body?.ticket, ['mfa']);
+    if (!t || t.via !== 'email') return fail('This sign-in has expired. Start again.', 401, { restart: true });
+    const profile = (await env.store.get('staff', t.staffId))?.data;
+    if (!profile || normEmail(profile.email)) return fail('This sign-in has expired. Start again.', 401, { restart: true });
+    const email = normEmail(body?.email);
+    if (!validEmail(email)) return fail('Enter a valid email address.');
+    if ((await env.store.list(AUTH)).some((r) => r.id !== t.staffId && r.data.email === email)) return fail('That email is already used by another login. Use a different one.');
+    const doc = await env.store.get(TICKETS, t.id);
+    await env.store.put(TICKETS, t.id, { ...doc!.data, pendingEmail: email, sentAt: undefined }, { expiresAt: Math.floor(env.clock().getTime() / 1000) + 20 * 60 });
+    const sent = await emailCode(env, String(body.ticket), email, String(profile.name || ''));
+    if (!sent.ok) return sent.response!;
+    return json({ mfa: true, via: 'email', email: maskEmail(email), ticket: body.ticket, name: profile.name, newEmail: true });
+  }
+
+  if (path === '/api/auth/mfa/resend' && method === 'POST') {
+    const body = await jsonBody(request);
+    const t = await readTicket(env, body?.ticket, ['mfa']);
+    if (!t || t.via !== 'email' || !t.sentTo) return fail('This sign-in has expired. Start again.', 401, { restart: true });
+    const profile = (await env.store.get('staff', t.staffId))?.data;
+    const sent = await emailCode(env, String(body.ticket), t.sentTo, String(profile?.name || ''));
+    if (!sent.ok) return sent.response!;
+    return json({ ok: true, email: maskEmail(t.sentTo) });
+  }
+
   if (path === '/api/auth/mfa' && method === 'POST') {
     const body = await jsonBody(request);
     const t = await readTicket(env, body?.ticket, ['mfa']);
     if (!t) return fail('This sign-in has expired. Start again.', 401, { restart: true });
     const row = await getAuth(env, t.staffId);
-    if (!row || row.active !== 1 || !row.totpEnc) return fail('This sign-in has expired. Start again.', 401, { restart: true });
+    const byEmail = t.via === 'email';
+    if (!row || row.active !== 1 || (!byEmail && !row.totpEnc)) return fail('This sign-in has expired. Start again.', 401, { restart: true });
     const code = String(body?.code || '').trim();
-    const name = String((await env.store.get('staff', t.staffId))?.data?.name || 'User');
+    const digits = code.replace(/\s/g, '');
+    const profile = (await env.store.get('staff', t.staffId))?.data;
+    const name = String(profile?.name || 'User');
     let ok = false;
-    if (/^\d{6}$/.test(code.replace(/\s/g, ''))) {
-      const step = verifyTotp(decrypt(row.totpEnc, env.config.encryptionKey), code, row.totpLastStep ?? -1, env.clock().getTime());
-      if (step !== null) { ok = true; await putAuth(env, t.staffId, { ...row, totpLastStep: step }); }
-    } else if (/^\d{4}-?\d{4}$/.test(code)) {
+    let usedRecovery = false;
+    if (/^\d{6}$/.test(digits)) {
+      if (byEmail) {
+        ok = !!t.codeHash && t.codeExpires > env.clock().toISOString() && sha256(t.id + ':' + digits) === t.codeHash;
+      } else {
+        const step = verifyTotp(decrypt(row.totpEnc!, env.config.encryptionKey), digits, row.totpLastStep ?? -1, env.clock().getTime());
+        if (step !== null) { ok = true; await putAuth(env, t.staffId, { ...row, totpLastStep: step }); }
+      }
+    } else if (/^\d{4}-?\d{4}$/.test(code) && !t.pendingEmail) {
       const h = sha256(code.includes('-') ? code : `${code.slice(0, 4)}-${code.slice(4)}`);
       if ((row.recovery || []).includes(h)) {
-        ok = true;
+        ok = true; usedRecovery = true;
         await putAuth(env, t.staffId, { ...row, recovery: (row.recovery || []).filter((x) => x !== h) });
         await logActivity(env, { id: t.staffId, name, role: '' }, { action: 'recovery_code_used', entity: 'auth', entityId: t.staffId, summary: `${name} used a one-time recovery code (${(row.recovery || []).length - 1} left)`, companyIds: [], ip: clientIp(request) });
       }
     }
     if (!ok) {
+      const expired = byEmail && t.codeExpires && t.codeExpires <= env.clock().toISOString();
       const more = await bumpTicket(env, t);
-      await logActivity(env, { id: t.staffId, name, role: '' }, { action: 'mfa_failed', entity: 'auth', entityId: t.staffId, summary: `Wrong authenticator code for ${name}`, companyIds: [], ip: clientIp(request) });
-      return fail(more ? 'That code is not right. Check the time on your phone and try the newest code.' : 'Too many wrong codes. Start again.', 401, more ? {} : { restart: true });
+      await logActivity(env, { id: t.staffId, name, role: '' }, { action: 'mfa_failed', entity: 'auth', entityId: t.staffId, summary: `Wrong sign-in code for ${name}`, companyIds: [], ip: clientIp(request) });
+      if (!more) return fail('Too many wrong codes. Start again.', 401, { restart: true });
+      if (expired) return fail('That code has expired. Ask for a new one.', 401);
+      return fail(byEmail ? 'That code is not right. Use the newest code we emailed you.' : 'That code is not right. Check the time on your phone and try the newest code.', 401);
     }
     await env.store.delete(TICKETS, t.id);
-    const profile = (await env.store.get('staff', t.staffId))?.data;
-    return createSession(request, env, safeAccount(t.staffId, profile));
+    let current = profile;
+    if (byEmail && !usedRecovery) {
+      // A code that arrived proves the address: save a new one, mark it checked.
+      const email = t.pendingEmail || normEmail(profile?.email);
+      if (t.pendingEmail && (await env.store.list(AUTH)).some((r) => r.id !== t.staffId && r.data.email === email)) return fail('That email is already used by another login. Start again with a different one.', 409, { restart: true });
+      if (t.pendingEmail || profile?.emailVerified === false) {
+        current = { ...profile, email, emailVerified: true };
+        await env.store.put('staff', t.staffId, current);
+        const fresh = await getAuth(env, t.staffId);
+        if (fresh) await putAuth(env, t.staffId, { ...fresh, email });
+        if (t.pendingEmail) await logActivity(env, { id: t.staffId, name, role: String(profile?.role || '') }, { action: 'email_added', entity: 'auth', entityId: t.staffId, summary: `${name} added and confirmed their email address`, companyIds: profile?.companyIds || [], ip: clientIp(request) });
+      }
+    }
+    return createSession(request, env, safeAccount(t.staffId, current));
+  }
+
+  // Switching between emailed codes and an authenticator app (My account)
+  if (path === '/api/auth/totp/start' && method === 'POST') {
+    const account = await currentAccount(request, env);
+    if (!account) return fail('Sign in required.', 401);
+    const body = await jsonBody(request);
+    const row = await getAuth(env, account.id);
+    if (!row?.pwHash || !await verifyPassword(String(body?.password || ''), row.pwHash)) return fail('Your password is not right.', 401);
+    const secret = newTotpSecret();
+    await putAuth(env, account.id, { ...row, totpPendingEnc: encrypt(secret, env.config.encryptionKey) });
+    return json({ secret, otpauth: otpauthUrl(secret, String(account.email || account.username || account.mobile || account.name)) });
+  }
+  if (path === '/api/auth/totp/confirm' && method === 'POST') {
+    const account = await currentAccount(request, env);
+    if (!account) return fail('Sign in required.', 401);
+    const body = await jsonBody(request);
+    const row = await getAuth(env, account.id);
+    if (!row?.totpPendingEnc) return fail('Start setting up the app again.');
+    const step = verifyTotp(decrypt(row.totpPendingEnc, env.config.encryptionKey), String(body?.code || '').replace(/\s/g, ''), -1, env.clock().getTime());
+    if (step === null) return fail('That code is not right. Enter the 6-digit code the app shows now.', 401);
+    const rec = await newRecoveryCodes();
+    await putAuth(env, account.id, { ...row, totpEnc: row.totpPendingEnc, totpPendingEnc: undefined, totpLastStep: step, mfaMethod: 'totp', recovery: rec.hashes });
+    await logActivity(env, account, { action: 'mfa_enabled', entity: 'auth', entityId: account.id, summary: `${account.name} switched to an authenticator app for sign-in codes`, companyIds: account.companyIds, ip: clientIp(request) });
+    return json({ ok: true, recoveryCodes: rec.codes });
+  }
+  if (path === '/api/auth/totp/off' && method === 'POST') {
+    const account = await currentAccount(request, env);
+    if (!account) return fail('Sign in required.', 401);
+    const body = await jsonBody(request);
+    const row = await getAuth(env, account.id);
+    if (!row?.pwHash || !await verifyPassword(String(body?.password || ''), row.pwHash)) return fail('Your password is not right.', 401);
+    if (!validEmail(normEmail(account.email))) return fail('Add an email address to your login first, so codes have somewhere to go.');
+    await putAuth(env, account.id, { ...row, totpEnc: undefined, totpPendingEnc: undefined, totpLastStep: undefined, mfaMethod: 'email' });
+    await logActivity(env, account, { action: 'mfa_changed', entity: 'auth', entityId: account.id, summary: `${account.name} switched to emailed sign-in codes`, companyIds: account.companyIds, ip: clientIp(request) });
+    return json({ ok: true });
   }
 
   // first-time setup / invites
@@ -410,7 +534,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     const row = await getAuth(env, t.staffId);
     const profile = (await env.store.get('staff', t.staffId))?.data;
     if (!row || !profile || row.active !== 1) return fail('This account is not active.', 403);
-    const needs = [...(t.purpose === 'invite' || !row.pwHash ? ['password'] : []), ...(isElevated(safeAccount(t.staffId, profile)) && !row.totpEnc ? ['totp'] : [])];
+    const needs = t.purpose === 'invite' || !row.pwHash ? ['password'] : [];
     return json({ name: profile.name, role: profile.role, needs });
   }
 
@@ -426,10 +550,9 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     if (problem) return fail(problem);
     await putAuth(env, t.staffId, { ...row, ...noPin, pwHash: await hashPassword(password), passwordChangedAt: env.clock().toISOString(), failedAttempts: 0, lockedUntil: null });
     await logActivity(env, { id: t.staffId, name: profile.name, role: profile.role }, { action: 'password_set', entity: 'auth', entityId: t.staffId, summary: `${profile.name} set a new password`, companyIds: profile.companyIds || [], ip: clientIp(request) });
-    const account = safeAccount(t.staffId, profile);
-    if (!isElevated(account)) { await env.store.delete(TICKETS, t.id); return createSession(request, env, account); }
-    if (t.purpose === 'invite') { await env.store.delete(TICKETS, t.id); return json({ ok: true, needs: row.totpEnc ? [] : ['totp'], ticket: await issueTicket(env, t.staffId, 'setup', 20 * 60) }); }
-    return json({ ok: true, needs: row.totpEnc ? [] : ['totp'] });
+    await env.store.delete(TICKETS, t.id);
+    // The password alone isn't enough: go on to the emailed code (or their app).
+    return secondFactor(env, t.staffId, (await getAuth(env, t.staffId))!, profile);
   }
 
   if (path === '/api/auth/setup/totp' && method === 'POST') {
@@ -541,7 +664,7 @@ export async function authRoutes(request: Request, env: AppEnv, path: string, me
     if (!account) return fail('Sign in required.', 401);
     const body = await jsonBody(request);
     const row = await getAuth(env, account.id);
-    if (!row?.totpEnc || !row.pwHash || !await verifyPassword(String(body?.password || ''), row.pwHash)) return fail('Your password is not right.', 401);
+    if (!row?.pwHash || !await verifyPassword(String(body?.password || ''), row.pwHash)) return fail('Your password is not right.', 401);
     const rec = await newRecoveryCodes();
     await putAuth(env, account.id, { ...row, recovery: rec.hashes });
     await logActivity(env, account, { action: 'recovery_codes_renewed', entity: 'auth', entityId: account.id, summary: `${account.name} made new recovery codes`, companyIds: account.companyIds, ip: clientIp(request) });
@@ -585,10 +708,10 @@ export async function userAdminRoutes(request: Request, env: AppEnv, path: strin
     return json({ ok: true, emailed, link });
   }
   if (action === 'reset-2fa') {
-    await putAuth(env, targetId, { ...row, totpEnc: undefined, totpPendingEnc: undefined, totpLastStep: undefined, recovery: [] });
+    await putAuth(env, targetId, { ...row, totpEnc: undefined, totpPendingEnc: undefined, totpLastStep: undefined, mfaMethod: 'email', recovery: [] });
     await deleteSessionsFor(env, targetId);
     await logActivity(env, account, { action: 'mfa_reset', entity: 'auth', entityId: targetId, summary: `${account.name} reset two-factor authentication for ${target.name}`, companyIds: target.companyIds, ip: clientIp(request) });
-    await securityAlert(env, targetId, `Two-factor reset for ${target.name}`, `${account.name} reset two-factor authentication for ${target.name}.`, true, `${account.name} reset two-factor authentication on your account. You'll set it up again next time you sign in.`);
+    await securityAlert(env, targetId, `Two-factor reset for ${target.name}`, `${account.name} reset two-factor authentication for ${target.name}.`, true, `${account.name} reset two-factor authentication on your account. Sign-in codes will now be emailed to you.`);
     return json({ ok: true });
   }
   if (action === 'unlock') {
@@ -609,11 +732,11 @@ export const roleLabel = (r: string) => ({ admin: 'Main Admin', manager: 'Manage
 
 /** Security summary for the Users list (no secrets). */
 export async function loginSecuritySummary(env: AppEnv) {
-  const out: Record<string, { mfa: boolean; password: boolean; pin: boolean; locked: boolean; lastLoginAt?: string }> = {};
+  const out: Record<string, { mfa: string; password: boolean; pin: boolean; locked: boolean; email: boolean; lastLoginAt?: string }> = {};
   const now = env.clock().toISOString();
   for (const r of await env.store.list(AUTH)) {
     const a = r.data as AuthRow;
-    out[r.id] = { mfa: !!a.totpEnc, password: !!a.pwHash, pin: !!a.pinHash, locked: !!(a.lockedUntil && a.lockedUntil > now), lastLoginAt: a.lastLoginAt };
+    out[r.id] = { mfa: a.totpEnc && a.mfaMethod !== 'email' ? 'app' : 'email', password: !!a.pwHash, pin: !!a.pinHash, locked: !!(a.lockedUntil && a.lockedUntil > now), email: !!a.email, lastLoginAt: a.lastLoginAt };
   }
   return out;
 }

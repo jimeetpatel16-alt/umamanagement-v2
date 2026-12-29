@@ -120,6 +120,8 @@
       mobile: staffMember.mobile || '',
       subcontractorName: staffMember.subcontractorName || '',
       mfaEnabled: !!staffMember.mfaEnabled,
+      mfaMethod: staffMember.mfaMethod || 'email',
+      recoveryCodesLeft: Number(staffMember.recoveryCodesLeft) || 0,
       hasPassword: !!staffMember.hasPassword,
       idleMinutes: Number(staffMember.idleMinutes) || 0,
     };
@@ -1952,14 +1954,14 @@
   // logins (Main Admin, Manager, Staff, Sub-Admin) then enter the 6-digit code
   // from their authenticator app. Accounts still on an old PIN are taken
   // through a one-time setup: new password, then authenticator.
-  const gateUi = { stage: 'login', identifier: '', secret: '', ticket: '', needs: [], choose: [], totpSecret: '', otpauth: '', recovery: [], pendingUser: null, name: '', message: '', error: '', busy: false, useRecovery: false, emailEnabled: false };
+  const gateUi = { stage: 'login', identifier: '', secret: '', ticket: '', needs: [], choose: [], via: '', codeEmail: '', newEmail: false, hasRecovery: false, recovery: [], pendingUser: null, name: '', message: '', error: '', busy: false, useRecovery: false, emailEnabled: false };
   let switchingUser = false;
   let gateSubmitting = false;
   const ROLE_LABELS = { admin: 'Main Admin', manager: 'Manager', staff: 'Staff', subadmin: 'Sub-Admin', driver: 'Driver', labour: 'Labour' };
   const roleLabel = (r) => ROLE_LABELS[String(r || '').toLowerCase()] || String(r || '');
 
   function gateReset(stage, extra) {
-    Object.assign(gateUi, { stage: stage || 'login', secret: '', ticket: '', needs: [], choose: [], totpSecret: '', otpauth: '', recovery: [], pendingUser: null, error: '', busy: false, useRecovery: false }, extra || {});
+    Object.assign(gateUi, { stage: stage || 'login', secret: '', ticket: '', needs: [], choose: [], via: '', codeEmail: '', newEmail: false, hasRecovery: false, recovery: [], pendingUser: null, error: '', busy: false, useRecovery: false }, extra || {});
   }
 
   // Return to the sign-in screen without a full page reload, clearing the
@@ -2051,7 +2053,7 @@
         <form data-onsubmit="auth-signup" novalidate>
           ${gateField('su-name', 'Your full name', '<input id="su-name" name="name" autocomplete="name" required>')}
           ${gateField('su-mobile', 'Mobile number', '<input id="su-mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required>')}
-          ${gateField('su-email', 'Email (for password resets)', '<input id="su-email" name="email" type="email" autocomplete="email">')}
+          ${gateField('su-email', 'Email (sign-in codes are sent here)', '<input id="su-email" name="email" type="email" autocomplete="email" required>')}
           ${gateField('su-pw', 'Password', secretInput('su-pw', 'password', 'new-password'))}
           ${gateField('su-pw2', 'Confirm password', secretInput('su-pw2', 'confirm', 'new-password'))}
           ${passwordRules('su')}
@@ -2066,15 +2068,29 @@
           </button>`).join('')}</div>
         <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`);
     } else if (s === 'mfa') {
-      html = authShell('Enter your security code', gateUi.useRecovery ? 'Enter one of the recovery codes you saved when you set up two-factor authentication. Each code works once.' : `Open your authenticator app and enter the 6-digit code for ${esc(state.settings.businessName || 'UMA Management')}.`, `
+      const byEmail = gateUi.via === 'email';
+      const intro = gateUi.useRecovery
+        ? 'Enter one of the recovery codes you saved. Each code works once.'
+        : byEmail
+          ? `We emailed a 6-digit code to ${esc(gateUi.codeEmail)}. It works for 10 minutes.${gateUi.newEmail ? ' Entering it also confirms this is your email.' : ''}`
+          : `Open your authenticator app and enter the 6-digit code for ${esc(state.settings.businessName || 'UMA Management')}.`;
+      html = authShell(byEmail && !gateUi.useRecovery ? 'Check your email' : 'Enter your security code', intro, `
         <form data-onsubmit="auth-mfa" novalidate>
           ${gateUi.useRecovery
             ? gateField('mfa-code', 'Recovery code', '<input id="mfa-code" name="code" autocomplete="off" inputmode="numeric" placeholder="1234-5678" required>')
             : gateField('mfa-code', '6-digit code', '<input id="mfa-code" name="code" class="auth-code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="123 456" required>')}
-          <button class="btn btn-primary auth-submit" type="submit" ${busy}>Verify and sign in</button>
+          <button class="btn btn-primary auth-submit" type="submit" ${busy}>Sign in</button>
         </form>
-        <button type="button" class="btn btn-ghost auth-link" data-action="auth-recovery-toggle">${gateUi.useRecovery ? 'Use my authenticator app instead' : 'Lost your phone? Use a recovery code'}</button>
-        <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`, { step: 'Two-factor authentication' });
+        ${byEmail && !gateUi.useRecovery ? `<p class="auth-hint">Not there? Check your spam folder, or <button type="button" class="link-btn" data-action="auth-mfa-resend" ${busy}>send a new code</button>.</p>` : ''}
+        ${!byEmail || gateUi.hasRecovery || gateUi.useRecovery ? `<button type="button" class="btn btn-ghost auth-link" data-action="auth-recovery-toggle">${gateUi.useRecovery ? (byEmail ? 'Use the emailed code instead' : 'Use my authenticator app instead') : (byEmail ? 'Can\u2019t get to your email? Use a recovery code' : 'Lost your phone? Use a recovery code')}</button>` : ''}
+        <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`, { step: 'Step 2 of 2' });
+    } else if (s === 'need-email') {
+      html = authShell('Add your email', 'Each time you sign in we\u2019ll email you a 6-digit code, so nobody else can get in with just your password or PIN. Enter the email you want codes sent to.', `
+        <form data-onsubmit="auth-need-email" novalidate>
+          ${gateField('ne-email', 'Your email', '<input id="ne-email" name="email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" required>')}
+          <button class="btn btn-primary auth-submit" type="submit" ${busy}>Send me a code</button>
+        </form>
+        <button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`, { step: 'Step 2 of 2' });
     } else if (s === 'setup-password') {
       html = authShell(gateUi.name ? `Welcome, ${gateUi.name.split(' ')[0]}` : 'Choose a password', 'Choose a strong password for your account. Don\u2019t reuse a password from another website.', `
         <form data-onsubmit="auth-setup-password" novalidate>
@@ -2082,25 +2098,7 @@
           ${gateField('sp-pw2', 'Confirm new password', secretInput('sp-pw2', 'confirm', 'new-password'))}
           ${passwordRules('sp')}
           <button class="btn btn-primary auth-submit" type="submit" ${busy}>Save password</button>
-        </form>`, { step: gateUi.needs.includes('totp') ? 'Account setup · step 1 of 2' : 'Account setup' });
-    } else if (s === 'setup-totp') {
-      let qr = '';
-      try {
-        if (window.qrcode && gateUi.otpauth) { const q = window.qrcode(0, 'M'); q.addData(gateUi.otpauth); q.make(); qr = q.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); }
-      } catch (e) { qr = ''; }
-      const grouped = (gateUi.totpSecret || '').replace(/(.{4})/g, '$1 ').trim();
-      html = authShell('Turn on two-factor authentication', 'Admin accounts are protected by a code from an authenticator app on your phone, as well as your password.', `
-        <ol class="auth-steps">
-          <li><strong>Install an authenticator app</strong><span>Google Authenticator, Microsoft Authenticator or similar (free).</span></li>
-          <li><strong>Scan this code with the app</strong>
-            <div class="auth-qr">${qr || '<span class="auth-hint">Loading code…</span>'}</div>
-            <details class="auth-manual"><summary>Can't scan? Enter this key instead</summary><code class="auth-key">${esc(grouped)}</code></details></li>
-          <li><strong>Enter the 6-digit code the app shows</strong>
-            <form data-onsubmit="auth-setup-totp" novalidate>
-              ${gateField('st-code', '6-digit code', '<input id="st-code" name="code" class="auth-code" autocomplete="one-time-code" inputmode="numeric" maxlength="7" placeholder="123 456" required>')}
-              <button class="btn btn-primary auth-submit" type="submit" ${busy}>Turn on and continue</button>
-            </form></li>
-        </ol>`, { step: gateUi.needs.includes('password') ? 'Account setup · step 2 of 2' : 'Account setup' });
+        </form>`, { step: 'Account setup' });
     } else if (s === 'recovery') {
       html = authShell('Save your recovery codes', 'If you lose your phone, each of these codes lets you sign in once. Keep them somewhere safe, like a password manager or a printed copy. They won\u2019t be shown again.', `
         <div class="auth-recovery" id="auth-recovery-codes">${gateUi.recovery.map((c) => `<code>${esc(c)}</code>`).join('')}</div>
@@ -2151,17 +2149,6 @@
     if (first && !gateUi.busy) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
   }
 
-  async function startTotpSetup() {
-    gateUi.stage = 'setup-totp'; gateUi.totpSecret = ''; gateUi.otpauth = '';
-    renderGate();
-    loadScriptOnce('vendor/qrcode.js').catch(() => {});
-    const r = await authCall('/api/auth/setup/totp', { ticket: gateUi.ticket });
-    if (!r.ok) return authFailed(r);
-    gateUi.totpSecret = r.data.secret; gateUi.otpauth = r.data.otpauth;
-    try { await loadScriptOnce('vendor/qrcode.js'); } catch (e) {}
-    renderGate();
-  }
-
   function authFailed(r, fallback) {
     gateUi.busy = false;
     if (r && r.data && r.data.restart) { gateReset('login', { error: r.data.error || 'Please sign in again.', identifier: gateUi.identifier }); return renderGate(); }
@@ -2176,12 +2163,16 @@
     if (!r.ok) return authFailed(r);
     if (d.choose) { gateUi.stage = 'choose'; gateUi.choose = d.choose; return renderGate(); }
     if (d.verify) { gateUi.stage = 'verify'; gateUi.ticket = d.ticket; gateUi.verifyEmail = d.email || ''; gateUi.secret = ''; return renderGate(); }
-    if (d.mfa) { gateUi.stage = 'mfa'; gateUi.ticket = d.ticket; gateUi.name = d.name || ''; gateUi.secret = ''; return renderGate(); }
+    if (d.mfa) {
+      Object.assign(gateUi, { stage: 'mfa', message: '', ticket: d.ticket, name: d.name || gateUi.name || '', secret: '', via: d.via || 'totp', codeEmail: d.email || '', newEmail: !!d.newEmail, hasRecovery: d.via !== 'email' || !!d.recovery, useRecovery: false });
+      return renderGate();
+    }
+    if (d.needEmail) { Object.assign(gateUi, { stage: 'need-email', ticket: d.ticket, name: d.name || gateUi.name || '', secret: '' }); return renderGate(); }
     if (d.setup) {
       gateUi.ticket = d.ticket; gateUi.needs = d.needs || []; gateUi.name = d.name || gateUi.name; gateUi.secret = '';
       gateUi.message = '';
-      if (gateUi.needs.includes('password')) { gateUi.stage = 'setup-password'; return renderGate(); }
-      return startTotpSetup();
+      gateUi.stage = 'setup-password';
+      return renderGate();
     }
     if (d.user) {
       gateUi.secret = '';
@@ -2960,7 +2951,7 @@
             <div class="check-grid">${STAFF_PAGES.map((id) => { const n = NAV.find((x) => x.id === id); return `<label class="check-row"><input type="checkbox" name="pages" value="${id}" ${pages.includes(id) ? 'checked' : ''}> ${esc(n ? n.label : id)}</label>`; }).join('')}</div></div>
         </div>
         <div class="role-panel" data-role-panel="manager" ${role === 'manager' ? '' : 'hidden'}><p class="helptext">Managers can see and manage all companies, drivers and records, but not logins, settings or the change history.</p></div>`}
-        ${isNew ? '<p class="helptext">After saving you\u2019ll get a secure setup link. The person opens it to choose their password and turn on two-factor authentication.</p>' : ''}
+        ${isNew ? '<p class="helptext">After saving you\u2019ll get a secure setup link. The person opens it to choose a password; after that a sign-in code is emailed to them each time.</p>' : ''}
         <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">${isNew ? 'Create user' : 'Save changes'}</button></div>
       </form>`;
   }
@@ -2970,14 +2961,14 @@
     const s = u.security || {};
     return `
       <div class="manage-strip">
-        <div><span class="muted">Two-factor</span><strong>${ELEVATED.includes(u.role) ? (s.mfa ? 'On' : 'Not set up') : 'Not needed'}</strong></div>
+        <div><span class="muted">Sign-in code</span><strong>${s.mfa === 'app' ? 'Authenticator app' : s.email ? 'By email' : 'Email needed at next sign-in'}</strong></div>
         <div><span class="muted">Sign-in</span><strong>${s.password ? 'Password' : s.pin ? 'PIN' : 'Not set up'}</strong></div>
         <div><span class="muted">Last sign-in</span><strong>${fmtWhen(s.lastLoginAt)}</strong></div>
         <div><span class="muted">Status</span><strong>${s.locked ? 'Locked (too many attempts)' : u.active === false ? 'Inactive' : 'Active'}</strong></div>
       </div>
       <div class="manage-actions">
         <button class="btn btn-sm" data-action="user-invite" data-id="${esc(u.id)}">${s.password ? 'Send password setup link' : 'Send setup link'}</button>
-        ${ELEVATED.includes(u.role) && s.mfa && !me ? `<button class="btn btn-sm" data-action="user-reset-2fa" data-id="${esc(u.id)}">Reset two-factor</button>` : ''}
+        ${s.mfa === 'app' && !me ? `<button class="btn btn-sm" data-action="user-reset-2fa" data-id="${esc(u.id)}">Switch them to email codes</button>` : ''}
         ${s.locked ? `<button class="btn btn-sm" data-action="user-unlock" data-id="${esc(u.id)}">Unlock</button>` : ''}
         ${!me ? `<button class="btn btn-sm" data-action="user-signout" data-id="${esc(u.id)}">Sign out of all devices</button>` : ''}
         ${!me ? (u.active === false ? `<button class="btn btn-sm" data-action="user-active" data-active="1" data-id="${esc(u.id)}">Reactivate</button>` : `<button class="btn btn-sm btn-danger" data-action="user-active" data-active="0" data-id="${esc(u.id)}">Deactivate</button>`) : ''}
@@ -3071,13 +3062,16 @@
           <h3>Security</h3>
           <dl class="kv">
             <dt>Password</dt><dd>${s.hasPassword ? 'Set' : 'Not set (you sign in with a PIN)'}</dd>
-            ${elevated ? `<dt>Two-factor</dt><dd>${s.mfaEnabled ? '<span class="status-dot ok">On — authenticator app</span>' : '<span class="status-dot warn">Not set up</span>'}</dd>` : ''}
+            <dt>Sign-in code</dt><dd><span class="status-dot ok">${s.mfaMethod === 'totp' ? 'Authenticator app' : `Emailed${s.email ? ' to ' + esc(s.email) : ''}`}</span></dd>
+            <dt>Recovery codes</dt><dd>${s.recoveryCodesLeft ? `${s.recoveryCodesLeft} unused` : 'None yet'}</dd>
             ${s.idleMinutes ? `<dt>Auto sign-out</dt><dd>After ${s.idleMinutes} minutes without activity</dd>` : ''}
           </dl>
           <div class="manage-actions">
-            ${elevated && s.mfaEnabled ? '<button class="btn btn-sm" data-action="account-recovery">Make new recovery codes</button>' : ''}
+            ${s.hasPassword ? `<button class="btn btn-sm" data-action="account-mfa-switch">${s.mfaMethod === 'totp' ? 'Get codes by email instead' : 'Use an authenticator app instead'}</button>
+            <button class="btn btn-sm" data-action="account-recovery-open">Make recovery codes</button>` : ''}
             <button class="btn btn-sm" data-action="switch-user">Sign out</button>
           </div>
+          <p class="helptext" style="margin-top:10px;">Recovery codes let you sign in once each if you can't get your sign-in code. Keep them somewhere safe.</p>
         </div>
       </div>
       <div class="card" style="margin-top:16px;max-width:560px;">
@@ -3093,7 +3087,31 @@
       ${notificationPrefsCard()}`;
   }
 
+  // Sign-in codes: emailed (default) or an authenticator app.
+  const mfaSwitch = { secret: '', otpauth: '' };
+  function passwordPrompt(title, intro, submit, label) {
+    openModal(`<div class="modal-head"><h3>${title}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <p class="helptext" style="margin-bottom:12px;">${intro}</p>
+      <form data-onsubmit="${submit}"><div class="field"><label class="field-label">Your password</label><input name="password" type="password" autocomplete="current-password" required></div>
+      <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">${label}</button></div></form>`);
+  }
+  function showRecoveryCodes(codes, title) {
+    openModal(`<div class="modal-head"><h3>${title || 'Your recovery codes'}</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+      <p>Each code signs you in once if you can't get your sign-in code. Save them now, they won't be shown again. Any older codes stop working.</p>
+      <div class="auth-recovery">${codes.map((c) => `<code>${esc(c)}</code>`).join('')}</div>
+      <div class="modal-actions"><button class="btn btn-primary" data-action="account-codes-saved">I've saved them</button></div>`);
+  }
+  async function refreshMe() {
+    try { const r = await fetch('/api/auth/me', { credentials: 'same-origin' }); if (r.ok) Object.assign(state.session, sessionFromStaff((await r.json()).user)); } catch (e) {}
+  }
+
   const USER_ACTIONS = {
+    'account-mfa-switch': () => {
+      if (state.session.mfaMethod === 'totp') passwordPrompt('Get codes by email', `Sign-in codes will be emailed to ${esc(state.session.email || 'your email')} instead of coming from the app.`, 'account-totp-off', 'Switch to email');
+      else passwordPrompt('Use an authenticator app', 'Instead of an email, you’ll enter the code shown in an app like Google Authenticator or Microsoft Authenticator. Enter your password to start.', 'account-totp-start', 'Continue');
+    },
+    'account-recovery-open': () => passwordPrompt('Make recovery codes', 'You’ll get 10 new codes. Any you made before stop working.', 'account-recovery', 'Make codes'),
+    'account-codes-saved': () => { closeModal(); refreshMe().then(renderView); },
     'users-tab': (el) => { usersUi.tab = el.dataset.tab; renderView(); },
     'user-add': () => openModal(`<div class="modal-head"><h3>Add user</h3><button data-action="modal-close" aria-label="Close">✕</button></div>${userForm(null)}`, { wide: true }),
     'user-edit': (el) => {
@@ -3107,8 +3125,8 @@
       catch (e) { toast(e.message, 'err'); }
     },
     'user-reset-2fa': async (el) => {
-      if (!await confirmDialog('Reset two-factor authentication for this user? They will set it up again next time they sign in.', { okLabel: 'Reset two-factor', danger: true })) return;
-      try { await userApi(`/api/users/${encodeURIComponent(el.dataset.id)}/reset-2fa`); toast('Two-factor reset. They\u2019ll set it up at their next sign-in.', 'ok'); closeModal(); loadUsers(true); }
+      if (!await confirmDialog('Turn off their authenticator app? Their sign-in codes will be emailed to them instead, and they\u2019ll be signed out everywhere.', { okLabel: 'Switch to email codes', danger: true })) return;
+      try { await userApi(`/api/users/${encodeURIComponent(el.dataset.id)}/reset-2fa`); toast('Done. Their sign-in codes will be emailed now.', 'ok'); closeModal(); loadUsers(true); }
       catch (e) { toast(e.message, 'err'); }
     },
     'user-unlock': async (el) => {
@@ -3145,13 +3163,6 @@
       a.download = `activity-${activityUi.from}-to-${activityUi.to}.csv`;
       document.body.appendChild(a); a.click(); a.remove();
     },
-    'account-recovery': () => openModal(`
-      <div class="modal-head"><h3>New recovery codes</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
-      <form data-onsubmit="account-recovery">
-        <p>Your old recovery codes will stop working.</p>
-        <div class="field"><label class="field-label">Your password</label><input name="password" type="password" autocomplete="current-password" required></div>
-        <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">Make new codes</button></div>
-      </form>`),
   };
   const USER_SUBMITS = {
     'user-save': async (form) => {
@@ -3200,10 +3211,35 @@
     'account-recovery': async (form) => {
       const r = await authCall('/api/auth/recovery-codes', { password: new FormData(form).get('password') });
       if (!r.ok) { toast(r.data.error || 'That did not work.', 'err'); return; }
-      openModal(`<div class="modal-head"><h3>Your new recovery codes</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
-        <p>Each code signs you in once if you lose your phone. Save them now — they won\u2019t be shown again.</p>
-        <div class="auth-recovery">${r.data.recoveryCodes.map((c) => `<code>${esc(c)}</code>`).join('')}</div>
-        <div class="modal-actions"><button class="btn btn-primary" data-action="modal-close">I\u2019ve saved them</button></div>`);
+      showRecoveryCodes(r.data.recoveryCodes, 'Your new recovery codes');
+    },
+    'account-totp-start': async (form) => {
+      const r = await authCall('/api/auth/totp/start', { password: new FormData(form).get('password') });
+      if (!r.ok) { toast(r.data.error || 'That did not work.', 'err'); return; }
+      mfaSwitch.secret = r.data.secret; mfaSwitch.otpauth = r.data.otpauth;
+      try { await loadScriptOnce('vendor/qrcode.js'); } catch (e) {}
+      let qr = '';
+      try { if (window.qrcode) { const q = window.qrcode(0, 'M'); q.addData(mfaSwitch.otpauth); q.make(); qr = q.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); } } catch (e) { qr = ''; }
+      openModal(`<div class="modal-head"><h3>Set up your authenticator app</h3><button data-action="modal-close" aria-label="Close">✕</button></div>
+        <ol class="auth-steps">
+          <li><strong>Open an authenticator app</strong><span>Google Authenticator, Microsoft Authenticator or similar (free).</span></li>
+          <li><strong>Scan this code</strong><div class="auth-qr">${qr || ''}</div>
+            <details class="auth-manual"><summary>Can't scan? Enter this key instead</summary><code class="auth-key">${esc(mfaSwitch.secret.replace(/(.{4})/g, '$1 ').trim())}</code></details></li>
+          <li><strong>Enter the 6-digit code the app shows</strong>
+            <form data-onsubmit="account-totp-confirm"><div class="field"><input name="code" class="auth-code" autocomplete="one-time-code" inputmode="numeric" maxlength="7" placeholder="123 456" required aria-label="6-digit code"></div>
+            <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button class="btn btn-primary" type="submit">Turn on</button></div></form></li>
+        </ol>`);
+    },
+    'account-totp-confirm': async (form) => {
+      const r = await authCall('/api/auth/totp/confirm', { code: String(new FormData(form).get('code') || '').replace(/\s+/g, '') });
+      if (!r.ok) { toast(r.data.error || 'That code is not right.', 'err'); return; }
+      state.session.mfaMethod = 'totp';
+      showRecoveryCodes(r.data.recoveryCodes, 'App set up. Save your recovery codes');
+    },
+    'account-totp-off': async (form) => {
+      const r = await authCall('/api/auth/totp/off', { password: new FormData(form).get('password') });
+      if (!r.ok) { toast(r.data.error || 'That did not work.', 'err'); return; }
+      state.session.mfaMethod = 'email'; closeModal(); toast('Sign-in codes will be emailed to you now.', 'ok'); renderView();
     },
   };
   const USER_CHANGES = {
@@ -6244,6 +6280,14 @@
     },
     'auth-register': () => { location.hash = 'register'; startRegistration(); },
     'auth-recovery-toggle': () => { gateUi.useRecovery = !gateUi.useRecovery; gateUi.error = ''; renderGate(); },
+    'auth-mfa-resend': async () => {
+      gateUi.busy = true; gateUi.error = ''; renderGate();
+      const r = await authCall('/api/auth/mfa/resend', { ticket: gateUi.ticket });
+      gateUi.busy = false;
+      if (!r.ok) return authFailed(r);
+      gateUi.message = `New code sent to ${r.data.email}.`;
+      renderGate();
+    },
     'auth-recovery-copy': async () => {
       try { await navigator.clipboard.writeText(gateUi.recovery.join('\n')); toast('Recovery codes copied.', 'ok'); }
       catch (e) { toast('Copy did not work here. Select the codes and copy them, or download them.', 'err'); }
@@ -6888,20 +6932,13 @@
       const password = String(fd.get('password') || ''), confirm = String(fd.get('confirm') || '');
       if (password !== confirm) { gateUi.error = 'The two passwords don\u2019t match.'; return renderGate(); }
       gateUi.busy = true; gateUi.error = ''; renderGate();
-      const r = await authCall('/api/auth/setup/password', { ticket: gateUi.ticket, password });
-      if (!r.ok) return authFailed(r);
-      if (r.data.user) return handleAuthResult(r);
-      if (r.data.ticket) gateUi.ticket = r.data.ticket;
-      gateUi.busy = false;
-      if ((r.data.needs || []).includes('totp')) return startTotpSetup();
-      gateReset('login', { identifier: gateUi.identifier, message: 'Password saved. Sign in with your new password.' });
-      renderGate();
+      handleAuthResult(await authCall('/api/auth/setup/password', { ticket: gateUi.ticket, password }));
     },
-    'auth-setup-totp': async (form) => {
-      const code = String(new FormData(form).get('code') || '').replace(/\s+/g, '');
-      if (!/^\d{6}$/.test(code)) { gateUi.error = 'Enter the 6-digit code from your app.'; return renderGate(); }
+    'auth-need-email': async (form) => {
+      const email = String(new FormData(form).get('email') || '').trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { gateUi.error = 'Enter a valid email address.'; return renderGate(); }
       gateUi.busy = true; gateUi.error = ''; renderGate();
-      handleAuthResult(await authCall('/api/auth/setup/totp/confirm', { ticket: gateUi.ticket, code }));
+      handleAuthResult(await authCall('/api/auth/mfa/email', { ticket: gateUi.ticket, email }));
     },
     'auth-forgot': async (form) => {
       const identifier = String(new FormData(form).get('identifier') || '').trim();
@@ -7331,7 +7368,7 @@
 
       <div class="card" style="margin-bottom:18px;" id="ps-security">
         <h3 style="margin-bottom:4px;">Sign-in security</h3>
-        <p class="helptext" style="margin:0 0 14px;">Main Admins, Sub-Admins, Managers and Staff always use a strong password and two-factor authentication.</p>
+        <p class="helptext" style="margin:0 0 14px;">Everyone enters a 6-digit code after their password or PIN, emailed to them or from an authenticator app. Main Admins, Sub-Admins, Managers and Staff also need a strong password.</p>
         <form data-onsubmit="ps-security-save">
           <div class="field-row" style="margin-bottom:12px;">
             <div class="field"><label class="field-label">Sign out after inactivity (minutes)</label><input type="number" name="idleMinutes" min="5" max="240" value="${sec.idleMinutes}"></div>
@@ -7535,8 +7572,9 @@
       const token = decodeURIComponent(setupToken);
       const r = await authCall('/api/auth/setup', { ticket: token });
       if (!r.ok) { gateReset('login', { error: r.data.error || 'This link has expired. Ask your administrator for a new one.' }); renderGate(); return; }
-      gateReset(r.data.needs.includes('password') ? 'setup-password' : 'setup-totp', { ticket: token, needs: r.data.needs, name: r.data.name || '' });
-      if (gateUi.stage === 'setup-totp') startTotpSetup(); else renderGate();
+      if (r.data.needs.includes('password')) gateReset('setup-password', { ticket: token, needs: r.data.needs, name: r.data.name || '' });
+      else gateReset('login', { message: 'Your login is ready. Sign in below.' });
+      renderGate();
       return;
     }
     try {
