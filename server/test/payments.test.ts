@@ -155,9 +155,8 @@ describe('login levels and payment sheets', () => {
     assert.ok(toDriver && /Payment sent: \$/.test(toDriver.subject), 'the driver gets a payment confirmation');
     assert.match(toDriver!.text, /account ending 344/);
     assert.doesNotMatch(toDriver!.text, /11223344/, 'the full account number is never emailed');
-    const receipt = mails.find((m) => m.to === 'pat@example.com');
-    assert.ok(receipt && /Payment confirmation/.test(receipt.subject), 'the payments person gets a receipt');
-    assert.match(receipt!.text, /Ramesh Kumar/);
+    assert.equal(mails.some((m) => m.to === 'pat@example.com'), false, 'the payments person isn\u2019t emailed');
+    assert.equal(mails.length, 1, 'only the driver is emailed');
     // undoing sends nothing
     const n0 = t.env.mail.sent.length;
     await pay.client.post('/api/pay-run/paid', { from: '2026-12-01', to: '2026-12-07', lineIds: ids, paid: false });

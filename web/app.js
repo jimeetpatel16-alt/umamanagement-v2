@@ -526,7 +526,8 @@
     { id: 'summary', group: 'Money', label: 'Driver summary', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.view' },
     { id: 'invoices', group: 'Money', label: 'Invoices', roles: ['admin', 'manager'] },
     { id: 'pay-run', group: 'Money', label: 'Pay run', roles: ['admin', 'payments'] },
-    { id: 'payment-sheets', group: 'Money', label: 'Payment sheets', roles: ['admin', 'subadmin', 'payments'] },
+    // Payment sheets are no longer in the menu: the payments team works from the Pay run.
+    { id: 'payment-sheets', group: 'Money', label: 'Payment sheets', roles: ['admin', 'subadmin', 'payments'], hidden: true },
     { id: 'companies', group: 'Admin', label: 'Companies', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'activity', group: 'Admin', label: 'Activity log', roles: ['admin', 'manager', 'subadmin'] },
     { id: 'enquiries', group: 'Admin', label: 'Website enquiries', roles: ['admin'] },

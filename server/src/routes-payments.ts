@@ -118,15 +118,14 @@ async function personEmail(env: AppEnv, ref: { kind: 'driver' | 'labour'; id: st
 
 /**
  * After lines are marked paid: each driver or worker gets a payment confirmation
- * (amount, dates, the account it went to), and the person who marked them gets a
- * receipt listing everyone paid and who was emailed. Best-effort: a failed email
+ * (amount, dates, the account it went to). Best-effort: a failed email
  * never undoes the payment.
  */
-async function sendPaidEmails(env: AppEnv, account: Account, done: Line[]) {
+async function sendPaidEmails(env: AppEnv, _account: Account, done: Line[]) {
   if (!done.length) return { emailed: 0, noEmail: [] as string[] };
   const base = env.config.publicUrl || '';
   const people = await groupPeople(env, done, true);
-  let emailed = 0; const noEmail: string[] = []; const summary: [string, string][] = [];
+  let emailed = 0; const noEmail: string[] = [];
   for (const p of people) {
     const total = round(p.total);
     const to = await personEmail(env, p.ref);
@@ -153,18 +152,6 @@ async function sendPaidEmails(env: AppEnv, account: Account, done: Line[]) {
       }).catch(() => false);
     }
     if (sent) emailed++; else noEmail.push(p.name);
-    summary.push([p.name, `${aud(total)} \u00b7 ${sent ? 'emailed' : to ? 'email failed' : 'no email on file'}`]);
-  }
-  if (account.email) {
-    const all = round(done.reduce((t, l) => t + l.amount, 0));
-    await sendEmail(env, account.email, `Payment confirmation: ${people.length} ${people.length === 1 ? 'person' : 'people'}, ${aud(all)}`, {
-      preheader: `You marked ${aud(all)} as paid.`,
-      heading: 'Payments marked as done',
-      intro: [`You marked ${done.length} line${done.length === 1 ? '' : 's'} as paid, ${aud(all)} in total. ${emailed === people.length ? 'Everyone paid has been sent a confirmation email.' : `${emailed} of ${people.length} people were sent a confirmation email.`}`],
-      rows: [...summary, ['Total', aud(all)]],
-      button: base ? { label: 'Open the pay run', url: `${base}/#pay-run` } : undefined,
-      after: noEmail.length ? [`No confirmation could be emailed to ${noEmail.join(', ')}. Let them know another way, or add their email to their profile.`] : [],
-    }).catch(() => false);
   }
   return { emailed, noEmail };
 }
