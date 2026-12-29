@@ -537,6 +537,7 @@
     { id: 'labour-log', label: 'Today', roles: ['labour'] },
     { id: 'labour-my-shifts', label: 'My shifts', roles: ['labour'] },
     { id: 'labour-my-history', label: 'My logs', roles: ['labour'] },
+    { id: 'my-payslips', label: 'My pay slips', roles: ['driver', 'labour'] },
     { id: 'account', label: 'My account', roles: ['admin', 'manager', 'staff', 'subadmin', 'driver', 'labour'], hidden: true },
   ];
 
@@ -3564,6 +3565,7 @@
     labour: () => viewLabour(),
     'rate-cards': () => viewRateCards(),
     'labour-shifts': () => viewLabourShifts(),
+    'my-payslips': () => viewMyPaySlips(),
     'labour-log': () => viewLabourLog(), 'labour-my-shifts': () => viewLabourMyShifts(), 'labour-my-history': () => viewLabourMyHistory(), 'labour-logs': () => viewLabourLogs(),
     invoices: () => viewInvoices(),
     'driver-submissions': () => viewDriverSubmissions(), 'driver-submit': () => viewDriverSubmit(), 'driver-my-history': () => viewDriverMyHistory(),
@@ -9158,17 +9160,17 @@
     if (!window.jspdf || !window.jspdf.jsPDF) throw new Error('The PDF tool did not load. Refresh the page and try again.');
     if (pdfLogoData === null) {
       try {
-        const blob = await (await fetch('brand/big-box-group-logo.png', { cache: 'force-cache' })).blob();
+        const blob = await (await fetch('brand/big-box-group-logo-pdf.jpg', { cache: 'force-cache' })).blob();
         pdfLogoData = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
       } catch (e) { pdfLogoData = ''; }
     }
     return window.jspdf.jsPDF;
   }
-  // The Big Box Group logo at the top of invoices and pay slips (1200 x 353 px).
+  // The Big Box Group logo at the top of invoices and pay slips (a small JPEG keeps the PDF light).
   let pdfLogoData = null;
   function pdfHeaderBrand(doc, s, x, INK, size) {
     const name = s.businessName || 'The Big Box Group';
-    if (pdfLogoData && /^(the )?big box group$/i.test(name.trim())) { doc.addImage(pdfLogoData, 'PNG', x, 9, 54, 15.9); return; }
+    if (pdfLogoData && /^(the )?big box group$/i.test(name.trim())) { doc.addImage(pdfLogoData, 'JPEG', x, 9, 54, 15.9, 'bbg-logo', 'FAST'); return; }
     doc.setFont('helvetica', 'bold'); doc.setFontSize(size); doc.setTextColor(...INK);
     doc.text(name, x, 22);
   }
@@ -9322,7 +9324,7 @@
     const s = state.settings;
     const BRAND = [223, 93, 28], INK = [19, 31, 60], MUTED = [71, 81, 106], LINE = [221, 225, 232], TINT = [247, 248, 250];
     const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 16;
-    const recs = allRecordsFlat().filter((r) => r.driverName === driverName && r.date >= from && r.date <= to && r.status !== 'Cancelled')
+    const recs = allRecordsFlat().filter((r) => coName(r.driverName) === coName(driverName) && r.date >= from && r.date <= to && r.status !== 'Cancelled')
       .sort((a, b) => (a.date + (a.block || '')).localeCompare(b.date + (b.block || '')));
     const driver = state.drivers.find((d) => d.name === driverName) || {};
     pdfHeaderBrand(doc, s, M, INK, 16);
@@ -9378,6 +9380,110 @@
     const label = names.length === 1 ? names[0] : 'All drivers';
     doc.save(`Pay slip ${label} ${from} to ${to}.pdf`.replace(/[\\/:*?"<>|]+/g, ''));
     toast(`${made} pay slip${made === 1 ? '' : 's'} downloaded.`, 'ok');
+  }
+
+
+  // My pay slips: drivers and labour see their own pay by week (or any dates)
+  // and download a pay slip. Uses only their own records, which is all the
+  // server sends them.
+  const myPayUi = { range: 'this-week', from: '', to: '' };
+  function myPayMe() {
+    if (isDriverRole()) { const d = state.drivers.find((x) => x.id === currentDriverId()) || state.drivers[0] || {}; return { kind: 'driver', name: d.name || (state.session && state.session.name) || '', person: d }; }
+    const l = state.labour.find((x) => x.id === currentLabourId()) || state.labour[0] || {};
+    return { kind: 'labour', name: l.name || (state.session && state.session.name) || '', person: l };
+  }
+  function myPayLines(from, to) {
+    const me = myPayMe();
+    if (me.kind === 'driver') {
+      return allRecordsFlat().filter((r) => coName(r.driverName) === coName(me.name) && r.status !== 'Cancelled' && r.date >= from && r.date <= to)
+        .map((r) => ({ date: r.date, company: r.companyName || '', detail: [r.block, r.vehicle].filter(Boolean).join(', '), qty: Number(r.parcels) || 0, amount: finalPay(r), paid: r.status === 'Paid' }));
+    }
+    return state.labourLogs.filter((g) => g.status === 'Approved' && g.date >= from && g.date <= to)
+      .map((g) => ({ date: g.date, company: g.companyName || '', detail: [LABOUR_TYPE_LABEL[g.workType] || g.workType, g.category && g.category !== 'Standard' ? g.category : ''].filter(Boolean).join(', '), qty: Number(g.hours) || 0, amount: Number(g.payAmount) || 0, paid: !!g.paid }));
+  }
+  function myPayRange() {
+    const today = new Date(); const mon = startOfWeek(today);
+    const add = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+    if (myPayUi.range === 'last-week') return { from: toDateStr(add(mon, -7)), to: toDateStr(add(mon, -1)) };
+    if (myPayUi.range === 'this-month') return { from: toDateStr(new Date(today.getFullYear(), today.getMonth(), 1)), to: toDateStr(today) };
+    if (myPayUi.range === 'last-month') return { from: toDateStr(new Date(today.getFullYear(), today.getMonth() - 1, 1)), to: toDateStr(new Date(today.getFullYear(), today.getMonth(), 0)) };
+    if (myPayUi.range === 'custom') return { from: myPayUi.from || toDateStr(mon), to: myPayUi.to || toDateStr(today) };
+    return { from: toDateStr(mon), to: toDateStr(add(mon, 6)) };
+  }
+  function viewMyPaySlips() {
+    const me = myPayMe(); const labour = me.kind === 'labour';
+    const { from, to } = myPayRange();
+    const lines = myPayLines(from, to).sort((a, b) => a.date.localeCompare(b.date));
+    const total = lines.reduce((t, l) => t + l.amount, 0), paid = lines.filter((l) => l.paid).reduce((t, l) => t + l.amount, 0);
+    const qty = lines.reduce((t, l) => t + l.qty, 0);
+    const tabs = [['this-week', 'This week'], ['last-week', 'Last week'], ['this-month', 'This month'], ['last-month', 'Last month'], ['custom', 'Choose dates']];
+    // the last 8 weeks that had work
+    const weeks = [];
+    const mon = startOfWeek(new Date());
+    for (let i = 0; i < 12 && weeks.length < 8; i++) {
+      const a = new Date(mon); a.setDate(mon.getDate() - 7 * i); const b = new Date(a); b.setDate(a.getDate() + 6);
+      const wf = toDateStr(a), wt = toDateStr(b); const wl = myPayLines(wf, wt);
+      if (!wl.length) continue;
+      const wTotal = wl.reduce((t, l) => t + l.amount, 0), wPaid = wl.filter((l) => l.paid).reduce((t, l) => t + l.amount, 0);
+      weeks.push({ wf, wt, n: wl.length, total: wTotal, paid: wPaid });
+    }
+    const pill = (isPaid) => (isPaid ? '<span class="pill pill-paid">Paid</span>' : '<span class="pill pill-pending">To be paid</span>');
+    const rows = lines.map((l) => `<tr><td class="nowrap">${pdfDate(l.date)}</td><td class="cell-wrap">${esc(l.company)}<div class="cell-sub">${esc([l.detail, labour ? `${l.qty.toFixed(2)} hours` : l.qty ? `${l.qty} parcels` : ''].filter(Boolean).join(' · '))}</div></td><td class="num"><strong>${fmtMoney(l.amount)}</strong><div class="cell-sub">${pill(l.paid)}</div></td></tr>`).join('');
+    return `
+      <div class="view-header">
+        <div><h1>My pay slips</h1><div class="sub">${labour ? 'Pay for your approved hours' : 'Pay for your deliveries'}, ready to download.</div></div>
+      </div>
+      <div class="seg" style="margin-bottom:12px;">${tabs.map(([k, l]) => `<button type="button" aria-pressed="${myPayUi.range === k}" data-action="mypay-range" data-range="${k}">${l}</button>`).join('')}</div>
+      ${myPayUi.range === 'custom' ? `<div class="field-row" style="margin-bottom:14px;max-width:460px;"><div class="field"><label class="field-label" for="mp-from">From</label><input id="mp-from" type="date" value="${from}" data-onchange="mypay-date" data-field="from"></div><div class="field"><label class="field-label" for="mp-to">To</label><input id="mp-to" type="date" value="${to}" data-onchange="mypay-date" data-field="to"></div></div>` : ''}
+      <div class="grid-stats" style="margin-bottom:14px;">
+        <div class="stat-tile accent"><div class="stat-label">Pay, ${pdfDate(from)} to ${pdfDate(to)}</div><div class="stat-value">${fmtMoney(total)}</div><div class="stat-sub">${lines.length} ${labour ? 'shift' : 'job'}${lines.length === 1 ? '' : 's'}${labour ? `, ${qty.toFixed(2)} hours` : qty ? `, ${qty} parcels` : ''}</div></div>
+        <div class="stat-tile"><div class="stat-label">Paid</div><div class="stat-value">${fmtMoney(paid)}</div></div>
+        <div class="stat-tile"><div class="stat-label">To be paid</div><div class="stat-value">${fmtMoney(total - paid)}</div></div>
+      </div>
+      <div style="margin-bottom:16px;"><button class="btn btn-primary" data-action="mypay-download" data-from="${from}" data-to="${to}" ${lines.length ? '' : 'disabled'}>Download pay slip (PDF)</button></div>
+      ${lines.length ? `<div class="table-wrap"><table class="data mypay-table"><thead><tr><th>Date</th><th>${labour ? 'Company and work' : 'Company and job'}</th><th class="num">Pay</th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<div class="card"><p class="helptext">No ${labour ? 'approved hours' : 'jobs'} on these dates.${labour ? ' Hours show here once your supervisor approves them.' : ''}</p></div>`}
+      ${weeks.length ? `<div class="section-title" style="margin-top:22px;"><h2>Recent weeks</h2></div>
+        <div class="table-wrap"><table class="data mypay-table"><thead><tr><th>Week</th><th class="num">Pay</th><th></th></tr></thead><tbody>
+        ${weeks.map((w) => `<tr><td class="cell-wrap">${pdfDate(w.wf)} to ${pdfDate(w.wt)}<div class="cell-sub">${w.n} ${labour ? 'shift' : 'job'}${w.n === 1 ? '' : 's'}</div></td><td class="num"><strong>${fmtMoney(w.total)}</strong><div class="cell-sub">${w.paid >= w.total - 0.005 ? '<span class="pill pill-paid">Paid</span>' : w.paid > 0 ? '<span class="pill pill-pending">Part paid</span>' : '<span class="pill pill-pending">To be paid</span>'}</div></td><td class="cell-actions"><button class="btn btn-sm" data-action="mypay-download" data-from="${w.wf}" data-to="${w.wt}">Pay slip</button></td></tr>`).join('')}
+        </tbody></table></div>` : ''}`;
+  }
+  function drawLabourPaySlip(doc, me, from, to) {
+    const s = state.settings;
+    const BRAND = [223, 93, 28], INK = [19, 31, 60], MUTED = [71, 81, 106], LINE = [221, 225, 232], TINT = [247, 248, 250];
+    const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 16;
+    const logs = state.labourLogs.filter((g) => g.status === 'Approved' && g.date >= from && g.date <= to).sort((a, b) => (a.date + (a.clockInAt || '')).localeCompare(b.date + (b.clockInAt || '')));
+    pdfHeaderBrand(doc, s, M, INK, 16);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...MUTED);
+    const fromBits = [s.invoiceAbn ? 'ABN ' + s.invoiceAbn : '', s.invoicePhone, s.invoiceEmail].filter(Boolean).join('   ');
+    if (fromBits) doc.text(fromBits, M, 29);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.setTextColor(...BRAND); doc.text('Pay slip', W - M, 22, { align: 'right' });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...INK); doc.text(`${pdfDate(from)} to ${pdfDate(to)}`, W - M, 29, { align: 'right' });
+    doc.setDrawColor(...BRAND); doc.setLineWidth(0.8); doc.line(M, 36, W - M, 36);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...MUTED); doc.text('Worker', M, 46);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(12.5); doc.setTextColor(...INK); doc.text(me.name || '', M, 53);
+    const hours = logs.reduce((t, g) => t + (Number(g.hours) || 0), 0), total = logs.reduce((t, g) => t + (Number(g.payAmount) || 0), 0);
+    const paid = logs.filter((g) => g.paid).reduce((t, g) => t + (Number(g.payAmount) || 0), 0);
+    [['Shifts', String(logs.length)], ['Hours', hours.toFixed(2)], ['Paid so far', fmtMoney(paid)], ['Still to pay', fmtMoney(total - paid)]].forEach(([k, v], i) => {
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...MUTED); doc.text(k, W - M - 58, 46 + i * 6);
+      doc.setFont('helvetica', 'bold'); doc.setTextColor(...INK); doc.text(v, W - M, 46 + i * 6, { align: 'right' });
+    });
+    const t = (iso) => (iso ? new Date(iso).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : '');
+    doc.autoTable({
+      startY: 74, margin: { left: M, right: M },
+      head: [['Date', 'Company', 'Work', 'Start', 'Finish', 'Hours', 'Rate', 'Pay', 'Status']],
+      body: logs.map((g) => [pdfDate(g.date), g.companyName || '', [LABOUR_TYPE_LABEL[g.workType] || g.workType || '', g.category && g.category !== 'Standard' ? g.category : ''].filter(Boolean).join(', '), t(g.clockInAt), t(g.clockOutAt), (Number(g.hours) || 0).toFixed(2), fmtMoney(g.payRate), fmtMoney(g.payAmount), g.paid ? 'Paid' : 'To be paid']),
+      foot: [['Total', '', '', '', '', hours.toFixed(2), '', fmtMoney(total), '']],
+      theme: 'plain',
+      styles: { font: 'helvetica', fontSize: 8.5, textColor: INK, cellPadding: { top: 2.2, bottom: 2.2, left: 2, right: 2 }, lineColor: LINE, lineWidth: { bottom: 0.2 } },
+      headStyles: { fillColor: TINT, textColor: MUTED, fontStyle: 'bold' }, footStyles: { fillColor: TINT, textColor: INK, fontStyle: 'bold' },
+      columnStyles: { 5: { halign: 'right' }, 6: { halign: 'right' }, 7: { halign: 'right', fontStyle: 'bold' } },
+      didParseCell: (data) => { if (data.section !== 'body' && data.column.index >= 5 && data.column.index <= 7) data.cell.styles.halign = 'right'; },
+    });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...MUTED);
+    doc.setDrawColor(...LINE); doc.setLineWidth(0.3); doc.line(M, H - 16, W - M, H - 16);
+    doc.text(`Made ${pdfDate(todayStr())}. Questions about this pay slip? Contact ${s.businessName || 'the office'}${s.invoicePhone ? ' on ' + s.invoicePhone : ''}.`, M, H - 10);
+    return logs.length;
   }
 
   function invoiceViewModal(invId) {
@@ -10375,6 +10481,26 @@
         psUi.list = null; psUi.open = r.id; psUi.sheet = null; psUi.tab = 'unpaid'; psUi.picked = new Set(); await loadPaymentSheets();
       } catch (e) { toast(e.message, 'err'); }
     },
+  });
+
+  Object.assign(ACTIONS, {
+    'mypay-range': (el) => { myPayUi.range = el.dataset.range; renderView(); },
+    'mypay-download': async (el) => {
+      const me = myPayMe(); const from = el.dataset.from, to = el.dataset.to;
+      el.disabled = true;
+      try {
+        const JsPDF = await loadPdfLib();
+        const doc = new JsPDF({ unit: 'mm', format: 'a4' });
+        const n = me.kind === 'driver' ? drawPaySlip(doc, me.name, from, to) : drawLabourPaySlip(doc, me, from, to);
+        if (!n) { toast('Nothing to put on a pay slip for those dates.', 'err'); return; }
+        doc.save(`Pay slip ${me.name} ${from} to ${to}.pdf`.replace(/[\\/:*?"<>|]+/g, ''));
+        toast('Pay slip downloaded.', 'ok');
+      } catch (e) { toast(e.message || 'Could not make the pay slip.', 'err'); }
+      finally { if (el.isConnected) el.disabled = false; }
+    },
+  });
+  Object.assign(CHANGE_HANDLERS, {
+    'mypay-date': (el) => { myPayUi[el.dataset.field] = el.value; renderView(); },
   });
 
   boot();

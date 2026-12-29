@@ -997,3 +997,12 @@ td.cell-actions .btn { margin: 2px 0; }
 .ps-preview:empty { display: none; }
 .ps-preview.ok { background: var(--ok-tint); color: var(--ok-dark); }
 .ps-preview.warn { background: var(--amber-tint); color: var(--amber-ink); }
+.mypay-table td.cell-wrap { white-space: normal; }
+.mypay-table .cell-sub .pill { margin-top: 4px; }
+@media (max-width: 640px) {
+  table.data.mypay-table { width: 100%; min-width: 0; table-layout: fixed; }
+  .mypay-table td, .mypay-table th { padding-left: 8px; padding-right: 8px; white-space: normal !important; overflow-wrap: anywhere; }
+  .mypay-table th:first-child, .mypay-table td:first-child { width: 30%; }
+  .mypay-table th.num, .mypay-table td.num { width: 32%; }
+  .mypay-table td.cell-actions, .mypay-table th:last-child:empty { width: 92px; }
+}
