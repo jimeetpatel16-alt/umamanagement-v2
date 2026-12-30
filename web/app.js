@@ -5253,7 +5253,7 @@
       m.addLayer({ id: 'bb-route-casing', type: 'line', source: 'bb-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': night ? '#0b1224' : '#ffffff', 'line-width': 8, 'line-opacity': 0.9 } });
       m.addLayer({ id: 'bb-route-line', type: 'line', source: 'bb-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#df5d1c', 'line-width': 4.5, ...(straight ? { 'line-dasharray': [2, 2] } : {}) } });
     };
-    const map = await makeMap(el, { center: pts[0] || [WAREHOUSE.lng, WAREHOUSE.lat], zoom: pts.length ? 13 : 11, pitch: 45, cooperative: true, onStyle: drawLine });
+    const map = await makeMap(el, { center: pts[0] || [WAREHOUSE.lng, WAREHOUSE.lat], zoom: pts.length ? 13 : 11, pitch: 45, onStyle: drawLine });
     if (!map || !document.body.contains(el)) { if (map) map.remove(); return; }
     routeMap = map;
     const ml = window.maplibregl;
