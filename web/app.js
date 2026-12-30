@@ -589,6 +589,7 @@
   function homeRoute(role) {
     if (role === 'driver') return driverCanWork() ? 'driver-submit' : 'onboarding';
     if (role === 'labour') return 'labour-log';
+    if (role === 'support') return 'hiring-calls';
     const first = NAV.find((n) => VIEWS[n.id] && roleAllowed(n.id, role));
     return first ? first.id : 'dashboard';
   }
