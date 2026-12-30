@@ -2222,6 +2222,15 @@
     const brand = esc(state.settings.businessName || 'The Big Box Group');
     return `
       <div class="auth-wrap">
+        <aside class="auth-side" aria-hidden="true">
+          <img src="brand/big-box-group-logo-white.svg" alt="" width="200" height="59">
+          <div class="auth-side-copy">
+            <h2>Every block, shift and payment in one place.</h2>
+            <p>Daily entry, routes, onboarding and pay for your delivery drivers and labour crews.</p>
+            <ul class="auth-side-list"><li>Drivers and labour on their phones</li><li>Invoices and pay runs by company</li><li>Live routes from the Yennora warehouse</li></ul>
+          </div>
+          <div class="auth-side-foot">${brand}</div>
+        </aside>
         <div class="auth-main">
           <div class="auth-logo"><img class="auth-logo-img" src="brand/big-box-group-logo.svg" alt="${brand}" width="220" height="65"></div>
           <div class="auth-card" role="region" aria-label="${esc(title)}">
