@@ -11421,7 +11421,7 @@
       map = new ml.Map({ container: el, style: MAP_STYLES[mapNight() ? 'night' : 'day'], center: opts.center || [WAREHOUSE.lng, WAREHOUSE.lat], zoom: opts.zoom || 13,
         pitch: opts.pitch != null ? opts.pitch : 45, bearing: opts.bearing || 0, minZoom: 9, maxZoom: 19, maxPitch: 70, attributionControl: false, cooperativeGestures: !!opts.cooperative });
     } catch (e) { mapFailed(el, 'This browser can\u2019t show 3D maps (WebGL is off). Try Chrome or Safari.'); return null; }
-    map.addControl(new ml.AttributionControl({ compact: false, customAttribution: MAP_CREDIT }), 'bottom-right');
+    map.addControl(new ml.AttributionControl({ compact: false, customAttribution: MAP_CREDIT }), 'bottom-left');
     map.addControl(new ml.NavigationControl({ visualizePitch: true }), 'top-right');
     map.addControl(new ml.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: false, showAccuracyCircle: true }), 'top-right');
     // Day / night
