@@ -6056,8 +6056,8 @@
     const route = todaysRoute(driverId);
     const header = `<div class="view-header"><div><h1>Route</h1><div class="sub">${fmtDateHuman(todayStr())}</div></div></div>`;
     if (routeUi.photo && !routeUi.busy) return header + routePhotoReview();
-    if (route && !routeUi.busy) return header + liveShareCard() + routeDetail(route, true);
-    return header + liveShareCard() + routeUploadCard();
+    if (route && !routeUi.busy) return header + liveShareCard(route) + routeDetail(route, true);
+    return header + routeUploadCard();
   }
   function viewRoutesAdmin() {
     const date = routeUi.adminDate || todayStr();
@@ -6612,6 +6612,7 @@
   async function saveRouteStops(route, patch) {
     Object.assign(route, patch, { updatedAt: new Date().toISOString() });
     await state.db.doc('routes/' + route.id).update(Object.assign({}, patch, { updatedAt: route.updatedAt }));
+    if (patch && patch.stops && (patch.stops || []).some((x) => x.status !== 'pending')) liveAfterStop(route);
   }
   async function planRoute(form) {
     const d = routeUi.draft; if (!d) return;
@@ -11564,27 +11565,34 @@
     return `Sharing your location \u00b7 last sent ${s <= 1 ? 'just now' : `${s} seconds ago`}`;
   }
   function liveStatusPaint() { const el = document.getElementById('liveShareStatus'); if (el) { el.textContent = liveStatusText(); el.classList.toggle('is-error', !!liveShare.error); } }
-  function liveShareCard() {
+  // A slim bar on the driver's route. Sharing starts by itself with the first
+  // stop they finish (or when they press Start delivery) and stops by itself
+  // once every stop is done.
+  function liveShareCard(route) {
     if (liveShare.serverOn === null && !liveShare.checking) {
       liveShare.checking = true;
       fetch('/api/live/me', { credentials: 'same-origin', cache: 'no-store' }).then((r) => r.json()).then((d) => { liveShare.serverOn = !!d.sharing; }).catch(() => { liveShare.serverOn = false; }).finally(() => { liveShare.checking = false; if (state.route === 'driver-route' && liveShare.serverOn) renderView(); });
     }
+    const left = route ? (route.stops || []).filter((x) => x.status === 'pending').length : 0;
     if (liveShare.on) {
-      return `<section class="live-share is-on" aria-live="polite">
+      return `<section class="live-bar is-on" aria-live="polite">
         <span class="live-dot" aria-hidden="true"></span>
-        <div class="live-share-text"><strong>Delivery on</strong><span id="liveShareStatus" class="${liveShare.error ? 'is-error' : ''}">${esc(liveStatusText())}</span><span class="cell-sub">Keep this page open. The screen stays on while you deliver.</span></div>
-        <button type="button" class="btn btn-danger" data-action="live-stop">Delivery finished</button>
+        <div class="live-bar-text"><strong>Delivery on</strong><span id="liveShareStatus" class="${liveShare.error ? 'is-error' : ''}">${esc(liveStatusText())}</span></div>
+        <button type="button" class="btn btn-sm" data-action="live-stop">Finish</button>
       </section>`;
     }
-    return `<section class="live-share">
-      <div class="live-share-text"><strong>${liveShare.serverOn ? 'Your delivery is still on' : 'Share your location while you deliver'}</strong>
-        <span>Your location is shared with the office <strong>only during a delivery</strong>: from when you press Start delivery until you press Delivery finished. It\u2019s never kept after that.</span>
-        ${liveShare.error ? `<span class="is-error">${esc(liveShare.error)}</span>` : ''}</div>
-      <div class="live-share-actions">
-        <button type="button" class="btn btn-primary" data-action="live-start">${liveShare.serverOn ? 'Continue sharing' : 'Start delivery'}</button>
-        ${liveShare.serverOn ? '<button type="button" class="btn" data-action="live-stop">Delivery finished</button>' : ''}
-      </div>
+    if (route && !left) return '';
+    return `<section class="live-bar">
+      <div class="live-bar-text"><strong>${liveShare.serverOn ? 'Your delivery is still on' : 'Ready to go?'}</strong><span>${liveShare.error ? `<span class="is-error">${esc(liveShare.error)}</span>` : 'The office sees where you are until your last stop.'}</span></div>
+      <button type="button" class="btn btn-primary" data-action="live-start">${liveShare.serverOn ? 'Continue' : 'Start delivery'}</button>
     </section>`;
+  }
+  // After a stop is marked: start sharing with the first one, stop after the last.
+  function liveAfterStop(route) {
+    if (!state.session || state.session.role !== 'driver' || !route) return;
+    const left = (route.stops || []).filter((x) => x.status === 'pending').length;
+    if (left && !liveShare.on) liveStart();
+    else if (!left && (liveShare.on || liveShare.serverOn)) { liveStop(); toast('All stops done. Your location is no longer shared.', 'ok'); }
   }
 
   // The office's Live map
@@ -11707,7 +11715,7 @@
   }
   Object.assign(ACTIONS, {
     'live-start': () => liveStart(),
-    'live-stop': async () => { if (await confirmDialog('Finish the delivery and stop sharing your location?', { okLabel: 'Delivery finished' })) liveStop(); },
+    'live-stop': async () => { if (await confirmDialog('Finish for today and stop sharing your location?', { okLabel: 'Finish' })) liveStop(); },
     'live-focus': (el) => {
       const d = liveUi.drivers.find((x) => x.driverId === el.dataset.id); const m = liveUi.markers.get(el.dataset.id);
       if (!d || !liveUi.map) return;
