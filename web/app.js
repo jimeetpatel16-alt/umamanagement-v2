@@ -8414,7 +8414,51 @@
     const y = home.querySelector('[data-home-year]'); if (y) y.textContent = String(new Date().getFullYear());
     const target = anchor && document.getElementById(anchor);
     if (target) target.scrollIntoView(); else window.scrollTo(0, 0);
+    homeMotion(home);
     return true;
+  }
+  // Home page motion: heading words rise in, sections settle as they scroll
+  // into view, counters count up, the header firms up once you scroll.
+  let homeMotionDone = false;
+  function homeMotion(home) {
+    if (homeMotionDone) return; homeMotionDone = true;
+    const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const h1 = home.querySelector('[data-home-words]');
+    if (h1 && !calm) {
+      const words = h1.textContent.trim().split(/\s+/);
+      h1.setAttribute('aria-label', h1.textContent.trim());
+      h1.innerHTML = words.map((w, i) => `<span class="u-word" aria-hidden="true" style="animation-delay:${0.15 + i * 0.09}s">${esc(w)}</span>`).join(' ');
+    }
+    const head = home.querySelector('.u-head');
+    const onScroll = () => { if (head) head.classList.toggle('is-scrolled', window.scrollY > 40); };
+    window.addEventListener('scroll', onScroll, { passive: true }); onScroll();
+    const groups = [
+      ['.u-hire-grid', 0], ['.u-about-media', 0], ['.u-about-grid > div:last-child', 0.12], ['.u-band h2', 0], ['.u-cta .u-wrap', 0],
+      ['.u-svc-head', 0], ['.u-card', 0.07], ['.u-why-list li', 0.1], ['.u-why-grid > div:first-child h2', 0], ['.u-why-media', 0.1],
+      ['.u-areas h2', 0], ['.u-areas-box', 0.1], ['.u-foot-grid > div', 0.08],
+    ];
+    const els = [];
+    groups.forEach(([sel, step]) => home.querySelectorAll(sel).forEach((el, i) => { el.classList.add('u-reveal'); el.style.setProperty('--u-d', `${(i % 3) * step}s`); els.push(el); }));
+    const fmt = (n) => Math.round(n).toLocaleString('en-AU');
+    const countUp = (el) => {
+      const target = Number(el.getAttribute('data-count')) || 0;
+      if (calm) { el.textContent = fmt(target); return; }
+      const t0 = performance.now(), dur = 1800;
+      const step = (now) => { const k = Math.min(1, (now - t0) / dur); el.textContent = fmt(target * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
+      el.textContent = '0'; requestAnimationFrame(step);
+    };
+    if (!('IntersectionObserver' in window) || calm) { els.forEach((el) => el.classList.add('is-in')); home.querySelectorAll('[data-count]').forEach(countUp); return; }
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        en.target.classList.add('is-in');
+        en.target.querySelectorAll && en.target.querySelectorAll('[data-count]').forEach(countUp);
+        if (en.target.hasAttribute && en.target.hasAttribute('data-count')) countUp(en.target);
+        io.unobserve(en.target);
+      });
+    }, { threshold: 0.15, rootMargin: '0px 0px -40px 0px' });
+    els.forEach((el) => io.observe(el));
+    home.querySelectorAll('.u-hero-chips [data-count]').forEach((el) => io.observe(el));
   }
   function hideHome() { const home = homeEl(); if (home) home.hidden = true; }
   function openLoginFromHome() {
