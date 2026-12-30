@@ -164,7 +164,14 @@ describe('login levels and payment sheets', () => {
     await pay.client.post('/api/pay-run/paid', { from: '2026-12-01', to: '2026-12-07', lineIds: ids });
     assert.equal((await pay.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).data.people.find((x: any) => x.name === 'Ramesh Kumar').unpaid, 0);
     // who can't see it
-    assert.equal((await sub.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).status, 403);
+    const subRun = await sub.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07');
+    assert.equal(subRun.status, 200, 'an Admin sees the pay run for their companies');
+    assert.ok(subRun.data.people.every((x: any) => x.companies.every((c: string) => c === 'EWE')), 'only their own companies');
+    assert.ok(!subRun.data.people.some((x: any) => x.name === 'Ravi Patel' || x.name === 'Priya Shah'));
+    assert.equal(subRun.data.canMark, false);
+    assert.ok(!JSON.stringify(subRun.data).includes('11223344'), 'an Admin never sees full account numbers');
+    assert.equal((await sub.client.get(`/api/pay-run?from=2026-12-01&to=2026-12-07&companyId=${amz}`)).status, 403);
+    assert.equal((await sub.client.post('/api/pay-run/paid', { from: '2026-12-01', to: '2026-12-07', lineIds: ids })).status, 403);
     assert.equal((await subc.client.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).status, 403);
     assert.equal((await ramesh.get('/api/pay-run?from=2026-12-01&to=2026-12-07')).status, 403);
     assert.equal((await sub.client.get('/api/bank/driver/d1')).status, 403, 'an Admin can\u2019t see bank details');
@@ -178,6 +185,35 @@ describe('login levels and payment sheets', () => {
     const before = t.env.mail.sent.length;
     await ramesh.put('/api/bank/me', { accountName: 'R Kumar', bsb: '062000', accountNumber: '55667788' });
     assert.ok(t.env.mail.sent.slice(before).some((m) => m.to === 'ramesh@example.com' && /bank details were changed/i.test(m.subject)));
+  });
+
+  it('send pay to the payments team: email, shows on their pay run, Admins only for their companies', async () => {
+    const n0 = t.env.mail.sent.length;
+    const r = await admin.post('/api/pay-run/requests', { from: '2026-12-01', to: '2026-12-07', note: 'Pay Ravi first' });
+    assert.equal(r.status, 201);
+    assert.ok(r.data.sentToNames.includes('Pat Payments'), 'goes to the whole payments team by default');
+    assert.equal(r.data.emailed, r.data.sentToNames.length);
+    const mail = t.env.mail.sent.slice(n0).find((m) => m.to === 'pat@example.com');
+    assert.ok(mail && /^Pay to send: \$/.test(mail.subject));
+    assert.match(mail!.text, /Pay Ravi first/);
+    assert.match(mail!.html || '', new RegExp(`#pay-run/${r.data.id}`));
+    const seen = (await pay.client.get('/api/pay-run/requests')).data.requests;
+    assert.equal(seen.length, 1); assert.equal(seen[0].note, 'Pay Ravi first'); assert.equal(seen[0].companyName, 'All companies');
+    // an Admin must pick one of their companies, and can't send another company's pay
+    assert.equal((await sub.client.post('/api/pay-run/requests', { from: '2026-12-01', to: '2026-12-07' })).status, 400);
+    assert.equal((await sub.client.post('/api/pay-run/requests', { from: '2026-12-01', to: '2026-12-07', companyId: amz })).status, 403);
+    const own = await sub.client.post('/api/pay-run/requests', { from: '2026-12-01', to: '2026-12-07', companyId: ewe });
+    assert.equal(own.status, 201); assert.equal(own.data.companyName, 'EWE');
+    assert.equal((await sub.client.get('/api/pay-run/requests')).data.requests.length, 1, 'an Admin only sees sends for their companies');
+    assert.equal((await pay.client.get('/api/pay-run/requests')).data.requests.length, 2);
+    // nothing to send
+    assert.equal((await admin.post('/api/pay-run/requests', { from: '2030-01-01', to: '2030-01-07' })).status, 400);
+    // who can't
+    assert.equal((await pay.client.post('/api/pay-run/requests', { from: '2026-12-01', to: '2026-12-07' })).status, 403);
+    assert.equal((await subc.client.get('/api/pay-run/requests')).status, 403);
+    assert.equal((await pay.client.del(`/api/pay-run/requests/${r.data.id}`)).status, 403);
+    assert.equal((await admin.del(`/api/pay-run/requests/${r.data.id}`)).status, 200);
+    assert.equal((await pay.client.get('/api/pay-run/requests')).data.requests.length, 1);
   });
 
   it('only a Main Admin or Admin can remove a sheet', async () => {

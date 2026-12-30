@@ -525,7 +525,7 @@
     { id: 'rate-cards', group: 'Money', label: 'Rate cards', roles: ['admin', 'manager'] },
     { id: 'summary', group: 'Money', label: 'Driver summary', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.view' },
     { id: 'invoices', group: 'Money', label: 'Invoices', roles: ['admin', 'manager'] },
-    { id: 'pay-run', group: 'Money', label: 'Pay run', roles: ['admin', 'payments'] },
+    { id: 'pay-run', group: 'Money', label: 'Pay run', roles: ['admin', 'subadmin', 'payments'] },
     // Payment sheets are no longer in the menu: the payments team works from the Pay run.
     { id: 'payment-sheets', group: 'Money', label: 'Payment sheets', roles: ['admin', 'subadmin', 'payments'], hidden: true },
     { id: 'companies', group: 'Admin', label: 'Companies', roles: ['admin', 'manager', 'subadmin'] },
@@ -576,7 +576,7 @@
     const nav = NAV.find((n) => n.id === route);
     if (!nav || !nav.roles) return true;
     if (route === 'account') return !!role;
-    if (route === 'payment-sheets' && isViewOnly()) return false;
+    if ((route === 'payment-sheets' || route === 'pay-run') && isViewOnly()) return false;
     if (role === 'driver' && !driverCanWork() && route !== 'onboarding') return false;
     if (role === 'staff') return staffPageList(state.session && state.session.pages).includes(route);
     if (!nav.roles.includes(role)) return false;
@@ -3269,7 +3269,7 @@
   // Pay run: everyone's pay for the chosen dates (all companies, or one), one card
   // per person with their bank details. The payments team pays them, then marks
   // them done; that marks the records and labour logs paid.
-  const payRunUi = { range: 'last-week', from: '', to: '', companyId: '', tab: 'unpaid', data: null, key: '', loading: false, open: new Set() };
+  const payRunUi = { range: 'last-week', from: '', to: '', companyId: '', tab: 'unpaid', data: null, key: '', loading: false, open: new Set(), q: '', requests: null, reqLoading: false, showDoneReq: false, appliedReq: '' };
   function payRunDates() {
     const today = new Date(); const mon = startOfWeek(today);
     const add = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
@@ -3294,56 +3294,170 @@
   }
   function viewPayRun() {
     const { from, to } = payRunDates();
-    if (!payRunUi.data || payRunUi.key !== `${from}|${to}|${payRunUi.companyId}`) { loadPayRun(); if (!payRunUi.data) return `<div class="view-header"><div><h1>Pay run</h1></div></div><div class="card"><p class="helptext">Loading…</p></div>`; }
+    // A link from the "pay to send" email: #pay-run/<id> opens that pay.
+    const reqId = String(state.route || '').split('/')[1] || '';
+    if (reqId && payRunUi.requests && payRunUi.appliedReq !== reqId) {
+      const rq = payRunUi.requests.find((x) => x.id === reqId);
+      if (rq) { payRunUi.appliedReq = reqId; payRunUi.range = 'custom'; payRunUi.from = rq.from; payRunUi.to = rq.to; payRunUi.companyId = rq.companyId || ''; payRunUi.tab = 'unpaid'; return viewPayRun(); }
+    }
+    if (!payRunUi.requests && !payRunUi.reqLoading) loadPayRequests();
+    if (!payRunUi.data || payRunUi.key !== `${from}|${to}|${payRunUi.companyId}`) { loadPayRun(); if (!payRunUi.data) return `<div class="view-header"><div><h1>Pay run</h1></div></div><div class="card"><p class="helptext">Loading\u2026</p></div>`; }
     const d = payRunUi.data;
-    const people = d.people.filter((p) => payRunUi.tab === 'all' || (payRunUi.tab === 'done' ? p.unpaid <= 0.004 : p.unpaid > 0.004));
     const toPay = d.people.filter((p) => p.unpaid > 0.004).length;
+    const pct = d.total > 0 ? Math.round((d.paid / d.total) * 100) : 0;
     const ranges = [['last-week', 'Last week'], ['this-week', 'This week'], ['last-month', 'Last month'], ['this-month', 'This month'], ['custom', 'Choose dates']];
     const tab = (k, label, n) => `<button class="tab ${payRunUi.tab === k ? 'active' : ''}" data-action="payrun-tab" data-tab="${k}">${label} <span class="tab-count">${n}</span></button>`;
-    const copyBtn = (text, label) => `<button type="button" class="link-btn copy-btn" data-action="copy-text" data-text="${esc(text)}" aria-label="Copy ${esc(label)}">Copy</button>`;
-    const card = (p) => {
-      const open = payRunUi.open.has(p.key);
-      const unpaidIds = p.lines.filter((l) => !l.paid).map((l) => l.id);
-      const b = p.bank;
-      const lines = p.lines.map((l) => `<tr class="${l.paid ? 'row-muted' : ''}"><td class="nowrap">${pdfDate(l.date)}</td><td class="cell-wrap">${esc(l.companyName || '')}<div class="cell-sub">${esc([l.detail, l.kind === 'labour' ? `${(Number(l.qty) || 0).toFixed(2)} hours` : l.qty ? `${l.qty} parcels` : ''].filter(Boolean).join(' · '))}</div></td><td class="num"><strong>${fmtMoney(l.amount)}</strong><div class="cell-sub">${l.paid ? `<span class="pill pill-paid">Done</span>` : '<span class="pill pill-pending">To pay</span>'}</div></td><td class="cell-actions"><button class="btn btn-sm" data-action="payrun-mark" data-ids="${esc(l.id)}" data-paid="${l.paid ? '0' : '1'}">${l.paid ? 'Undo' : 'Done'}</button></td></tr>`).join('');
-      return `<div class="card payrun-card ${p.unpaid <= 0.004 ? 'is-done' : ''}">
-        <div class="payrun-head">
-          <div class="payrun-who">
-            <div class="cell-title">${esc(p.name)} <span class="role-badge">${p.kind === 'labour' ? 'Labour' : 'Driver'}</span></div>
-            <div class="cell-sub">${esc(p.companies.join(', '))} · ${p.lines.length} ${p.kind === 'labour' ? 'shift' : 'job'}${p.lines.length === 1 ? '' : 's'}</div>
-            ${b ? `<div class="payrun-bank"><span><span class="muted">Name</span> ${esc(b.accountName)} ${copyBtn(b.accountName, 'account name')}</span><span><span class="muted">BSB</span> ${esc(b.bsb)} ${copyBtn(b.bsb.replace('-', ''), 'BSB')}</span><span><span class="muted">Account</span> ${esc(b.accountNumber)} ${d.bankVisible ? copyBtn(b.accountNumber, 'account number') : ''}</span></div>`
-              : '<div class="payrun-bank"><span class="status-dot warn">No bank details yet</span></div>'}
-          </div>
-          <div class="payrun-amount">
-            <div class="muted">${p.unpaid > 0.004 ? 'To pay' : 'Paid'}</div>
-            <div class="payrun-big">${fmtMoney(p.unpaid > 0.004 ? p.unpaid : p.total)}</div>
-            ${p.unpaid > 0.004 && p.paid > 0 ? `<div class="cell-sub">of ${fmtMoney(p.total)}</div>` : ''}
-            ${unpaidIds.length ? `<button class="btn btn-primary btn-sm" data-action="payrun-mark" data-ids="${esc(unpaidIds.join(','))}" data-paid="1">Mark as done</button>` : `<span class="pill pill-paid">Done</span> <button class="btn btn-sm btn-ghost" data-action="payrun-mark" data-ids="${esc(p.lines.map((l) => l.id).join(','))}" data-paid="0">Undo</button>`}
-          </div>
-        </div>
-        <button type="button" class="link-btn" data-action="payrun-toggle" data-key="${esc(p.key)}">${open ? 'Hide' : 'Show'} ${p.lines.length} line${p.lines.length === 1 ? '' : 's'}</button>
-        ${open ? `<div class="table-wrap" style="margin-top:10px;"><table class="data mypay-table"><thead><tr><th>Date</th><th>Company and work</th><th class="num">Pay</th><th></th></tr></thead><tbody>${lines}</tbody></table></div>` : ''}
-      </div>`;
-    };
+    const coName_ = payRunUi.companyId ? ((d.companies || []).find((c) => c.id === payRunUi.companyId) || {}).name || 'One company' : 'All companies';
+    const noBank = d.people.filter((p) => p.unpaid > 0.004 && !p.bank).length;
     return `
       <div class="view-header">
-        <div><h1>Pay run</h1><div class="sub">Everyone\u2019s pay for ${pdfDate(from)} to ${pdfDate(to)}. Pay each person, then mark them as done.</div></div>
-        <div class="view-actions"><button class="btn" data-action="payrun-excel" ${d.people.length ? '' : 'disabled'}>Download Excel</button></div>
+        <div><h1>Pay run</h1><div class="sub">${d.canMark === false ? 'Check the pay for your companies, then send it to the payments team.' : 'Pay each person from their bank details, then mark them as done. They get an email when you do.'}</div></div>
+        <div class="view-actions">
+          <button class="btn" data-action="payrun-excel" ${d.people.length ? '' : 'disabled'}>Download Excel</button>
+          ${d.canSend ? `<button class="btn btn-primary" data-action="payrun-send" ${d.people.length ? '' : 'disabled'}>Send to payments team</button>` : ''}
+        </div>
       </div>
+      ${payRequestsHtml(d)}
+      <section class="pr-hero" aria-label="Pay summary">
+        <div class="pr-hero-period">
+          <button type="button" class="pr-step" data-action="payrun-step" data-dir="-1" aria-label="Earlier dates">\u2039</button>
+          <div><div class="pr-hero-label">${esc(coName_)}</div><div class="pr-hero-dates">${pdfDate(from)} \u2013 ${pdfDate(to)}</div></div>
+          <button type="button" class="pr-step" data-action="payrun-step" data-dir="1" aria-label="Later dates">\u203a</button>
+        </div>
+        <div class="pr-hero-main">
+          <div class="pr-hero-label">Still to pay</div>
+          <div class="pr-hero-big">${fmtMoney(d.unpaid)}</div>
+          <div class="pr-hero-sub">${toPay} ${toPay === 1 ? 'person' : 'people'} waiting${noBank ? ` \u00b7 <span class="pr-warn">${noBank} without bank details</span>` : ''}</div>
+        </div>
+        <div class="pr-hero-progress">
+          <div class="pr-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Paid so far"><span style="width:${pct}%"></span></div>
+          <div class="pr-hero-figs"><span><strong>${fmtMoney(d.paid)}</strong> paid</span><span><strong>${fmtMoney(d.total)}</strong> total, ${d.people.length} ${d.people.length === 1 ? 'person' : 'people'}</span></div>
+        </div>
+      </section>
       <div class="payrun-filters">
         <div class="seg">${ranges.map(([k, l]) => `<button type="button" aria-pressed="${payRunUi.range === k}" data-action="payrun-range" data-range="${k}">${l}</button>`).join('')}</div>
         <select data-onchange="payrun-company" aria-label="Company"><option value="">All companies</option>${(d.companies || []).map((c) => `<option value="${esc(c.id)}" ${payRunUi.companyId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+        <input type="search" class="pr-search" placeholder="Find a person" value="${esc(payRunUi.q || '')}" data-payrun-search aria-label="Find a person">
       </div>
       ${payRunUi.range === 'custom' ? `<div class="field-row" style="margin:0 0 14px;max-width:460px;"><div class="field"><label class="field-label" for="pr-from">From</label><input id="pr-from" type="date" value="${from}" data-onchange="payrun-date" data-field="from"></div><div class="field"><label class="field-label" for="pr-to">To</label><input id="pr-to" type="date" value="${to}" data-onchange="payrun-date" data-field="to"></div></div>` : ''}
-      <div class="grid-stats" style="margin-bottom:16px;">
-        <div class="stat-tile accent"><div class="stat-label">To pay</div><div class="stat-value">${fmtMoney(d.unpaid)}</div><div class="stat-sub">${toPay} ${toPay === 1 ? 'person' : 'people'}</div></div>
-        <div class="stat-tile"><div class="stat-label">Done</div><div class="stat-value">${fmtMoney(d.paid)}</div></div>
-        <div class="stat-tile"><div class="stat-label">Total pay</div><div class="stat-value">${fmtMoney(d.total)}</div><div class="stat-sub">${d.people.length} ${d.people.length === 1 ? 'person' : 'people'}</div></div>
-      </div>
-      <div class="tabs" role="tablist">${tab('unpaid', 'To pay', toPay)}${tab('done', 'Done', d.people.length - toPay)}${tab('all', 'All', d.people.length)}</div>
-      ${people.length ? people.map(card).join('') : `<div class="card"><p class="helptext">${d.people.length ? (payRunUi.tab === 'unpaid' ? 'Everyone is paid for these dates.' : 'Nobody here yet.') : 'No pay for these dates. Try other dates or another company.'}</p></div>`}
-      ${payRunUi.loading ? '<p class="helptext">Updating…</p>' : ''}`;
+      <div class="tabs" role="tablist">${tab('unpaid', 'To pay', toPay)}${tab('done', 'Done', d.people.length - toPay)}${tab('all', 'Everyone', d.people.length)}</div>
+      <div id="pr-list">${payRunListHtml()}</div>
+      ${payRunUi.loading ? '<p class="helptext">Updating\u2026</p>' : ''}`;
   }
+  function payRunListHtml() {
+    const d = payRunUi.data; const q = String(payRunUi.q || '').trim().toLowerCase();
+    const people = d.people.filter((p) => (payRunUi.tab === 'all' || (payRunUi.tab === 'done' ? p.unpaid <= 0.004 : p.unpaid > 0.004)) && (!q || p.name.toLowerCase().includes(q) || (p.companies || []).join(' ').toLowerCase().includes(q)));
+    if (!people.length) return `<div class="pr-empty">${d.people.length ? (q ? 'Nobody by that name here.' : payRunUi.tab === 'unpaid' ? '<strong>Everyone is paid</strong><span>Nothing left to pay for these dates.</span>' : 'Nobody here yet.') : '<strong>No pay for these dates</strong><span>Try other dates or another company.</span>'}</div>`;
+    const canMark = d.canMark !== false;
+    const copyBtn = (text, label) => `<button type="button" class="pr-copy" data-action="copy-text" data-text="${esc(text)}" aria-label="Copy ${esc(label)}" title="Copy ${esc(label)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>`;
+    const initials = (n) => String(n).split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+    const dayName = (ds) => new Date(ds + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'short' });
+    const card = (p) => {
+      const open = payRunUi.open.has(p.key);
+      const done = p.unpaid <= 0.004;
+      const unpaidIds = p.lines.filter((l) => !l.paid).map((l) => l.id);
+      const b = p.bank;
+      // pay per day, so the payments team sees the week at a glance
+      const byDay = {}; for (const l of p.lines) { byDay[l.date] = byDay[l.date] || { amt: 0, paid: true }; byDay[l.date].amt += Number(l.amount) || 0; if (!l.paid) byDay[l.date].paid = false; }
+      const days = Object.keys(byDay).sort();
+      const shown = days.slice(0, 7);
+      const strip = shown.map((ds) => `<span class="pr-day ${byDay[ds].paid ? 'is-paid' : ''}" title="${esc(pdfDate(ds))}"><span class="pr-day-name">${dayName(ds)} ${Number(ds.slice(8))}</span><span class="pr-day-amt">${fmtMoney(byDay[ds].amt).replace('.00', '')}</span></span>`).join('') + (days.length > 7 ? `<span class="pr-day pr-day-more">+${days.length - 7} days</span>` : '');
+      const lines = p.lines.map((l) => `<tr class="${l.paid ? 'row-muted' : ''}"><td class="nowrap">${pdfDate(l.date)}</td><td class="cell-wrap">${esc(l.companyName || '')}<div class="cell-sub">${esc([l.detail, l.kind === 'labour' ? `${(Number(l.qty) || 0).toFixed(2)} hours` : l.qty ? `${l.qty} parcels` : ''].filter(Boolean).join(' \u00b7 '))}</div></td><td class="num"><strong>${fmtMoney(l.amount)}</strong><div class="cell-sub">${l.paid ? '<span class="pill pill-paid">Done</span>' : '<span class="pill pill-pending">To pay</span>'}</div></td>${canMark ? `<td class="cell-actions"><button class="btn btn-sm" data-action="payrun-mark" data-ids="${esc(l.id)}" data-paid="${l.paid ? '0' : '1'}">${l.paid ? 'Undo' : 'Done'}</button></td>` : ''}</tr>`).join('');
+      return `<article class="pr-person ${done ? 'is-done' : ''} ${b ? '' : 'no-bank'}">
+        <div class="pr-person-top">
+          <div class="pr-avatar ${p.kind === 'labour' ? 'is-labour' : ''}" aria-hidden="true">${done ? '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : esc(initials(p.name))}</div>
+          <div class="pr-who">
+            <div class="pr-name">${esc(p.name)} <span class="role-badge">${p.kind === 'labour' ? 'Labour' : 'Driver'}</span></div>
+            <div class="cell-sub">${esc(p.companies.join(', '))} \u00b7 ${p.lines.length} ${p.kind === 'labour' ? 'shift' : 'job'}${p.lines.length === 1 ? '' : 's'}</div>
+          </div>
+          <div class="pr-amount">
+            <div class="pr-amount-label">${done ? 'Paid' : 'To pay'}</div>
+            <div class="pr-amount-big">${fmtMoney(done ? p.total : p.unpaid)}</div>
+            ${!done && p.paid > 0 ? `<div class="cell-sub">${fmtMoney(p.paid)} of ${fmtMoney(p.total)} paid</div>` : ''}
+          </div>
+        </div>
+        <div class="pr-person-mid">
+          ${b ? `<div class="pr-bank">
+              <div class="pr-bank-item pr-bank-name"><span class="pr-bank-label">Account name</span><span class="pr-bank-val">${esc(b.accountName)}</span>${copyBtn(b.accountName, 'account name')}</div>
+              <div class="pr-bank-item"><span class="pr-bank-label">BSB</span><span class="pr-bank-val">${esc(b.bsb)}</span>${copyBtn(String(b.bsb).replace('-', ''), 'BSB')}</div>
+              <div class="pr-bank-item"><span class="pr-bank-label">Account</span><span class="pr-bank-val">${esc(b.accountNumber)}</span>${d.bankVisible ? copyBtn(b.accountNumber, 'account number') : ''}</div>
+              ${!done && d.bankVisible ? `<div class="pr-bank-item pr-bank-amt"><span class="pr-bank-label">Amount</span><span class="pr-bank-val">${fmtMoney(p.unpaid)}</span>${copyBtn(Number(p.unpaid).toFixed(2), 'amount')}</div>` : ''}
+            </div>` : `<div class="pr-bank pr-bank-missing"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></svg><span><strong>No bank details yet.</strong> Ask ${esc(p.name.split(' ')[0])} to add them in the app before paying.</span></div>`}
+          <div class="pr-days" aria-label="Pay by day">${strip}</div>
+        </div>
+        <div class="pr-person-foot">
+          <button type="button" class="link-btn" data-action="payrun-toggle" data-key="${esc(p.key)}" aria-expanded="${open}">${open ? 'Hide' : 'Show'} ${p.lines.length} line${p.lines.length === 1 ? '' : 's'}</button>
+          ${canMark ? (unpaidIds.length ? `<button class="btn btn-primary" data-action="payrun-mark" data-ids="${esc(unpaidIds.join(','))}" data-paid="1">Mark ${fmtMoney(p.unpaid)} as paid</button>` : `<span class="pr-done-note">Paid</span><button class="btn btn-sm btn-ghost" data-action="payrun-mark" data-ids="${esc(p.lines.map((l) => l.id).join(','))}" data-paid="0">Undo</button>`) : ''}
+        </div>
+        ${open ? `<div class="table-wrap pr-lines"><table class="data mypay-table"><thead><tr><th>Date</th><th>Company and work</th><th class="num">Pay</th>${canMark ? '<th></th>' : ''}</tr></thead><tbody>${lines}</tbody></table></div>` : ''}
+      </article>`;
+    };
+    return people.map(card).join('');
+  }
+  function payRequestsHtml(d) {
+    const list = (payRunUi.requests || []).filter((r) => !r.done || payRunUi.showDoneReq);
+    const doneN = (payRunUi.requests || []).filter((r) => r.done).length;
+    if (!list.length && !doneN) return '';
+    const mine = d.canSend;
+    return `<section class="pr-sent">
+      <div class="pr-sent-head"><h2>${mine ? 'Sent to the payments team' : 'Pay sent to you'}</h2>${doneN ? `<button type="button" class="link-btn" data-action="payrun-req-done">${payRunUi.showDoneReq ? 'Hide finished' : `Show finished (${doneN})`}</button>` : ''}</div>
+      <div class="pr-sent-list">${list.map((r) => {
+        const active = payRunUi.range === 'custom' && payRunUi.from === r.from && payRunUi.to === r.to && (payRunUi.companyId || '') === (r.companyId || '');
+        const pct = r.total > 0 ? Math.round((r.paid / r.total) * 100) : 0;
+        return `<div class="pr-sent-card ${r.done ? 'is-done' : ''} ${active ? 'is-active' : ''}">
+          <button type="button" class="pr-sent-open" data-action="payrun-req-open" data-id="${esc(r.id)}">
+            <span class="pr-sent-co">${esc(r.companyName)}</span>
+            <span class="pr-sent-dates">${pdfDate(r.from)} \u2013 ${pdfDate(r.to)}</span>
+            <span class="pr-sent-amt">${r.done ? 'All paid' : `${fmtMoney(r.unpaid)} to pay`}</span>
+            <span class="pr-bar pr-bar-sm"><span style="width:${pct}%"></span></span>
+            <span class="pr-sent-meta">${r.people} ${r.people === 1 ? 'person' : 'people'} \u00b7 sent by ${esc(r.sentBy || '')} ${esc(timeAgoShort(r.sentAt))}${r.note ? `<span class="pr-sent-note">\u201c${esc(r.note)}\u201d</span>` : ''}</span>
+          </button>
+          ${mine ? `<button type="button" class="pr-sent-x" data-action="payrun-req-remove" data-id="${esc(r.id)}" aria-label="Remove from the list" title="Remove from the list">\u2715</button>` : ''}
+        </div>`;
+      }).join('')}</div>
+    </section>`;
+  }
+  function timeAgoShort(iso) {
+    const s = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    const d = new Date(iso); return `on ${pdfDate(toDateStr(d))}`;
+  }
+  async function loadPayRequests() {
+    payRunUi.reqLoading = true;
+    try { const r = await fetch('/api/pay-run/requests', { credentials: 'same-origin', cache: 'no-store' }); const d = await r.json(); payRunUi.requests = r.ok ? d.requests : []; }
+    catch { payRunUi.requests = []; }
+    finally { payRunUi.reqLoading = false; }
+    if (String(state.route || '').split('/')[0] === 'pay-run') renderView();
+  }
+  function payRunSendModal() {
+    const d = payRunUi.data; const { from, to } = payRunDates();
+    const team = d.paymentsTeam || [];
+    const mustPick = !payRunUi.companyId && !isAdmin();
+    const coName_ = payRunUi.companyId ? ((d.companies || []).find((c) => c.id === payRunUi.companyId) || {}).name : 'All companies';
+    const toPay = d.people.filter((p) => p.unpaid > 0.004).length;
+    openModal(`
+      <div class="modal-head"><h3>Send pay to the payments team</h3><button data-action="modal-close" aria-label="Close">\u2715</button></div>
+      ${team.length ? `<form data-onsubmit="payrun-send" novalidate>
+        <div class="pr-send-summary">
+          <div><span class="pr-bank-label">Company</span><strong>${esc(coName_)}</strong></div>
+          <div><span class="pr-bank-label">Dates</span><strong>${pdfDate(from)} \u2013 ${pdfDate(to)}</strong></div>
+          <div><span class="pr-bank-label">To pay</span><strong>${fmtMoney(d.unpaid)}</strong><span class="cell-sub">${toPay} ${toPay === 1 ? 'person' : 'people'}</span></div>
+        </div>
+        ${mustPick ? '<div class="banner banner-warn"><strong>Choose one of your companies first</strong><span>Pick it in the company list on the Pay run, then press Send again.</span></div>' : ''}
+        <fieldset class="field" style="border:0;padding:0;margin:14px 0;"><legend class="field-label">Send to</legend>
+          <div class="hc-checks">${team.map((p) => `<label><input type="checkbox" name="sendTo" value="${esc(p.id)}" checked> ${esc(p.name)}${p.hasEmail ? '' : ' <span class="muted">(no email, sees it in the app)</span>'}</label>`).join('')}</div>
+        </fieldset>
+        <div class="field"><label class="field-label" for="pr-note">Note <span class="muted">(optional)</span></label><textarea id="pr-note" name="note" rows="3" placeholder="Anything the payments team should know, like who to pay first"></textarea></div>
+        <p class="helptext">They get an email with the totals and a link. It also shows at the top of their Pay run, with each person\u2019s bank details and weekly totals, until everyone is marked paid.</p>
+        <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Cancel</button><button type="submit" class="btn btn-primary" ${mustPick ? 'disabled' : ''}>Send to payments team</button></div>
+      </form>` : `<p class="helptext">There\u2019s no Payments login yet. Add one in Users and access (choose \u201cPayments\u201d), then send the pay to them.</p>
+        <div class="modal-actions"><button type="button" class="btn" data-action="modal-close">Close</button>${isAdmin() ? '<button type="button" class="btn btn-primary" data-action="nav" data-route="users">Open Users and access</button>' : ''}</div>`}`);
+  }
+  document.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t && t.matches && t.matches('[data-payrun-search]')) { payRunUi.q = t.value; const el = document.getElementById('pr-list'); if (el) el.innerHTML = payRunListHtml(); }
+  });
   // "Weekly pay" sheet for the payments team: one row per person per week, with
   // what they earned each day, the week's total, what's already paid and what's
   // left, and a summary of the whole period at the top. Used by the Pay run and
@@ -10986,9 +11100,31 @@
       el.disabled = true;
       try {
         const r = await psFetch('/api/pay-run/paid', { from, to, lineIds: ids, paid });
-        toast(r.changed ? (paid ? `Marked as done: ${fmtMoney(r.amount)}.${paidEmailNote(r)}` : 'Marked as not paid.') : 'Nothing changed.', 'ok');
+        toast(r.changed ? (paid ? `Marked as paid: ${fmtMoney(r.amount)}.${paidEmailNote(r)}` : 'Marked as not paid.') : 'Nothing changed.', 'ok');
+        loadPayRequests();
         await loadPayRun(true);
       } catch (e) { toast(e.message, 'err'); if (el.isConnected) el.disabled = false; }
+    },
+    'payrun-send': () => payRunSendModal(),
+    'payrun-step': (el) => {
+      const { from, to } = payRunDates();
+      const f = new Date(from + 'T00:00:00'), t = new Date(to + 'T00:00:00');
+      const span = Math.round((t - f) / 86400000) + 1; const dir = Number(el.dataset.dir) || 1;
+      const monthly = f.getDate() === 1 && new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate() === t.getDate() && span >= 28;
+      let nf, nt;
+      if (monthly) { nf = new Date(f.getFullYear(), f.getMonth() + dir, 1); nt = new Date(nf.getFullYear(), nf.getMonth() + 1, 0); }
+      else { nf = new Date(f); nf.setDate(nf.getDate() + dir * span); nt = new Date(t); nt.setDate(nt.getDate() + dir * span); }
+      payRunUi.range = 'custom'; payRunUi.from = toDateStr(nf); payRunUi.to = toDateStr(nt); renderView();
+    },
+    'payrun-req-open': (el) => {
+      const r = (payRunUi.requests || []).find((x) => x.id === el.dataset.id); if (!r) return;
+      payRunUi.range = 'custom'; payRunUi.from = r.from; payRunUi.to = r.to; payRunUi.companyId = r.companyId || ''; payRunUi.tab = r.done ? 'all' : 'unpaid'; renderView();
+    },
+    'payrun-req-done': () => { payRunUi.showDoneReq = !payRunUi.showDoneReq; renderView(); },
+    'payrun-req-remove': async (el) => {
+      if (!await confirmDialog('Remove this from the sent list? The pay itself isn\u2019t changed.', { okLabel: 'Remove' })) return;
+      try { await hcFetch(`/api/pay-run/requests/${encodeURIComponent(el.dataset.id)}`, 'DELETE'); payRunUi.requests = payRunUi.requests.filter((r) => r.id !== el.dataset.id); toast('Removed from the list.', 'ok'); renderView(); }
+      catch (e) { toast(e.message, 'err'); }
     },
     'payrun-excel': async () => { try { await payRunExcel(); } catch (e) { toast(e.message || 'Could not make the Excel file.', 'err'); } },
     'copy-text': async (el) => {
@@ -11206,6 +11342,15 @@
     'hc-state': (el) => { const dl = document.getElementById('hc-cities'); if (dl) dl.innerHTML = (HC_CITIES[el.value] || []).map((x) => `<option value="${esc(x)}">`).join(''); },
   });
   Object.assign(SUBMIT_HANDLERS, {
+    'payrun-send': async (form) => {
+      const fd = new FormData(form); const { from, to } = payRunDates();
+      const sendTo = fd.getAll('sendTo').map(String);
+      if (!sendTo.length) throw new Error('Tick who in the payments team to send it to.');
+      const r = await hcFetch('/api/pay-run/requests', 'POST', { from, to, companyId: payRunUi.companyId, sendTo, note: fd.get('note') });
+      closeModal();
+      toast(`Sent to ${r.sentToNames.join(', ')}${r.emailed ? ' and emailed' : ''}: ${fmtMoney(r.unpaid)} for ${r.people} ${r.people === 1 ? 'person' : 'people'}.`, 'ok');
+      await loadPayRequests();
+    },
     'hc-save': async (form) => {
       const fd = new FormData(form);
       const body = { phone: fd.get('phone'), name: fd.get('name'), role: fd.get('role'), state: fd.get('state'), city: fd.get('city'), vehicle: fd.get('vehicle'), source: fd.get('source'),

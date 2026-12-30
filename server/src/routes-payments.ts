@@ -309,26 +309,107 @@ async function groupPeople(env: AppEnv, lines: Line[], showBank: boolean) {
   return out;
 }
 
+// "Send to payments team": a Main Admin or Admin sends the pay for some dates
+// (and optionally one company) to the payments team. They get an email and it
+// shows at the top of their Pay run until it's all marked done.
+const REQUESTS = 'payRequests';
+async function requestOut(env: AppEnv, id: string, r: any, scoped: (ls: Line[]) => Line[]) {
+  const lines = scoped(await runLines(env, r.from, r.to, r.companyId || undefined));
+  const total = round(lines.reduce((t, l) => t + l.amount, 0)), paid = round(lines.filter((l) => l.paid).reduce((t, l) => t + l.amount, 0));
+  const people = new Set(lines.map((l) => (l.kind === 'labour' ? `l:${l.labourId || norm(l.name)}` : `d:${norm(l.name)}`))).size;
+  return { id, from: r.from, to: r.to, companyId: r.companyId || '', companyName: r.companyName || 'All companies', note: r.note || '', sentBy: r.sentBy, sentAt: r.sentAt, sentToNames: r.sentToNames || [],
+    total, paid, unpaid: round(total - paid), people, lines: lines.length, done: lines.length > 0 && round(total - paid) <= 0 };
+}
+async function payRequestRoutes(request: Request, env: AppEnv, path: string, method: string, account: Account,
+  ctx: { canSend: boolean; companies: { id: string; name: string }[]; scoped: (ls: Line[]) => Line[]; ip: string }) {
+  const allowed = new Set(ctx.companies.map((c) => c.id));
+  const visible = (r: any) => (account.role === 'payments' ? (r.sentTo || []).includes(account.id) : account.role === 'admin' || (r.companyId ? allowed.has(r.companyId) : r.sentById === account.id));
+  if (path === '/api/pay-run/requests' && method === 'GET') {
+    const rows = (await env.store.list(REQUESTS)).filter((r) => visible(r.data)).sort((a, b) => String(b.data.sentAt).localeCompare(String(a.data.sentAt))).slice(0, 40);
+    const out: any[] = [];
+    for (const r of rows) out.push(await requestOut(env, r.id, r.data, ctx.scoped));
+    return json({ requests: out });
+  }
+  if (path === '/api/pay-run/requests' && method === 'POST') {
+    if (!ctx.canSend) return fail('Only a Main Admin or Admin can send pay to the payments team.', 403);
+    const body = await jsonBody(request);
+    const from = String(body?.from || ''), to = String(body?.to || ''), companyId = String(body?.companyId || '');
+    if (!isDate(from) || !isDate(to) || from > to) return fail('Choose a start date and an end date (the end can\u2019t be before the start).');
+    if (companyId && !allowed.has(companyId)) return fail('You can only send pay for your own companies.', 403);
+    if (!companyId && account.role !== 'admin') return fail('Choose one of your companies to send.');
+    const team = await paymentsUsers(env);
+    const wanted = Array.isArray(body?.sendTo) && body.sendTo.length ? body.sendTo.map(String) : team.map((p) => p.id);
+    const to_ = team.filter((p) => wanted.includes(p.id));
+    if (!to_.length) return fail(team.length ? 'Choose who in the payments team to send it to.' : 'Add a Payments login first (Users and access), then send the pay to them.');
+    const company = ctx.companies.find((c) => c.id === companyId);
+    const at = env.clock().toISOString(), id = randomUUID();
+    const r = { from, to, companyId, companyName: company ? company.name : 'All companies', note: String(body?.note || '').trim().slice(0, 1000),
+      sentBy: account.name, sentById: account.id, sentAt: at, sentTo: to_.map((p) => p.id), sentToNames: to_.map((p) => p.name) };
+    const out = await requestOut(env, id, r, ctx.scoped);
+    if (!out.lines) return fail('There\u2019s no pay for those dates yet, so there\u2019s nothing to send.');
+    await env.store.put(REQUESTS, id, r, { createdAt: at });
+    const base = env.config.publicUrl || new URL(request.url).origin;
+    let emailed = 0;
+    for (const p of to_) {
+      if (!p.email) continue;
+      const ok = await sendEmail(env, p.email, `Pay to send: ${aud(out.unpaid)} for ${out.people} ${out.people === 1 ? 'person' : 'people'}`, {
+        preheader: `${r.companyName}, ${shortDate(from)} to ${shortDate(to)}`,
+        greeting: `Hi ${p.name.split(' ')[0] || 'there'},`,
+        heading: 'Pay is ready to send',
+        intro: [`${account.name} has sent you the pay for ${shortDate(from)} to ${shortDate(to)}.`],
+        rows: [['Company', r.companyName], ['Dates', `${shortDate(from)} to ${shortDate(to)}`], ['People', String(out.people)], ['To pay', aud(out.unpaid)], ...(out.paid ? [['Already paid', aud(out.paid)] as [string, string]] : []), ['Sent by', account.name], ...(r.note ? [['Note', r.note] as [string, string]] : [])],
+        button: { label: 'Open the pay run', url: `${base}/#pay-run/${id}` },
+        after: ['Each person\u2019s bank details and weekly totals are on the pay run. Mark each person done as you pay them and they\u2019ll get an email.'],
+      }).catch(() => false);
+      if (ok) emailed++;
+    }
+    await logActivity(env, account, { action: 'create', entity: REQUESTS, entityId: id, summary: `${account.name} sent ${r.companyName} pay for ${from} to ${to} (${aud(out.unpaid)}) to ${to_.map((p) => p.name).join(', ')}`, companyIds: companyId ? [companyId] : [], ip: ctx.ip });
+    return json({ ...out, emailed, sentToNames: r.sentToNames }, 201);
+  }
+  const m = path.match(/^\/api\/pay-run\/requests\/([A-Za-z0-9-]{1,80})$/);
+  if (m && method === 'DELETE') {
+    const doc = await env.store.get(REQUESTS, m[1]);
+    if (!doc || !visible(doc.data)) return fail('That isn\u2019t in the list any more.', 404);
+    if (account.role !== 'admin' && doc.data.sentById !== account.id) return fail('Only the person who sent it or a Main Admin can remove it.', 403);
+    await env.store.delete(REQUESTS, m[1]);
+    await logActivity(env, account, { action: 'delete', entity: REQUESTS, entityId: m[1], summary: `${account.name} removed the sent pay for ${doc.data.from} to ${doc.data.to}`, companyIds: doc.data.companyId ? [doc.data.companyId] : [], ip: ctx.ip });
+    return json({ ok: true });
+  }
+  return null;
+}
+
 // Pay run: everyone's pay for a date range, grouped by person, with bank details,
 // for the payments team (and Main Admins). Lines are marked paid ("done") here.
 async function payRunRoutes(request: Request, env: AppEnv, path: string, method: string) {
   const account = await currentAccount(request, env);
   if (!account) return fail('Sign in required.', 401);
-  if (account.role !== 'payments' && account.role !== 'admin') return fail('Only the payments team and Main Admins can see the pay run.', 403);
+  const isSubAdmin = account.role === 'subadmin' && account.kind === 'subadmin';
+  if (account.role !== 'payments' && account.role !== 'admin' && !isSubAdmin) return fail('Only the payments team and Main Admins can see the pay run.', 403);
   const showBank = canSeeBank(account);
+  const canSend = account.role === 'admin' || isSubAdmin;
+  // An Admin sees (and sends) pay only for the companies they look after; they never mark it paid.
+  const allCompanies = (await env.store.list('companies')).map((c) => ({ id: c.id, name: String(c.data?.name || ''), type: c.data?.type === 'labour' ? 'labour' : 'delivery' })).sort((a, b) => a.name.localeCompare(b.name));
+  const companies: typeof allCompanies = [];
+  for (const c of allCompanies) if (!isSubAdmin || await canManageCompany(env, account, c.id)) companies.push(c);
+  const allowed = new Set(companies.map((c) => c.id));
+  const scoped = (ls: Line[]) => (isSubAdmin ? ls.filter((l) => l.companyId && allowed.has(String(l.companyId))) : ls);
+  const ip = clientIp(request);
+
+  if (path.startsWith('/api/pay-run/requests')) return payRequestRoutes(request, env, path, method, account, { canSend, companies, scoped, ip });
 
   if (path === '/api/pay-run' && method === 'GET') {
     const q = new URL(request.url).searchParams;
     const from = String(q.get('from') || ''), to = String(q.get('to') || ''), companyId = String(q.get('companyId') || '');
     if (!isDate(from) || !isDate(to) || from > to) return fail('Choose a start date and an end date.');
-    const lines = await runLines(env, from, to, companyId || undefined);
+    if (companyId && !allowed.has(companyId)) return fail('You can only see pay for your own companies.', 403);
+    const lines = scoped(await runLines(env, from, to, companyId || undefined));
     const out = await groupPeople(env, lines, showBank);
-    const companies = (await env.store.list('companies')).map((c) => ({ id: c.id, name: String(c.data?.name || ''), type: c.data?.type === 'labour' ? 'labour' : 'delivery' })).sort((a, b) => a.name.localeCompare(b.name));
     const total = round(out.reduce((t, p) => t + p.total, 0)), paid = round(out.reduce((t, p) => t + p.paid, 0));
-    return json({ from, to, companyId, companies, people: out, total, paid, unpaid: round(total - paid), bankVisible: showBank });
+    return json({ from, to, companyId, companies, people: out, total, paid, unpaid: round(total - paid), bankVisible: showBank, canSend, canMark: !isSubAdmin, paymentsTeam: canSend ? (await paymentsUsers(env)).map((p) => ({ id: p.id, name: p.name, hasEmail: !!p.email })) : [] });
   }
 
   if (path === '/api/pay-run/paid' && method === 'POST') {
+    if (isSubAdmin) return fail('Only the payments team or a Main Admin can mark pay as done.', 403);
     const body = await jsonBody(request);
     const paid = body?.paid !== false;
     const from = String(body?.from || ''), to = String(body?.to || '');
@@ -343,7 +424,7 @@ async function payRunRoutes(request: Request, env: AppEnv, path: string, method:
       const names = [...new Set(chosen.map((l) => l.name))];
       await logActivity(env, account, { action: 'update', entity: 'payRun', entityId: `${from}_${to}`,
         summary: `${account.name} marked ${changed} line${changed === 1 ? '' : 's'} (${aud(amount)}) ${paid ? 'done (paid)' : 'not paid'} for ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`,
-        companyIds: [...new Set(chosen.map((l) => l.companyId).filter(Boolean) as string[])], ip: clientIp(request) });
+        companyIds: [...new Set(chosen.map((l) => l.companyId).filter(Boolean) as string[])], ip });
     }
     return json({ ok: true, changed, amount, emailed: mail.emailed, noEmail: mail.noEmail });
   }
