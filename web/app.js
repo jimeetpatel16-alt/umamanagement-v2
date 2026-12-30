@@ -2109,7 +2109,7 @@
             <button type="button" class="btn" data-action="settings-add-holiday">+ Add date</button>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            ${(s.publicHolidays || []).length ? s.publicHolidays.slice().sort().map((d) => `<span class="pill pill-other">${d} <button data-action="settings-remove-holiday" data-date="${d}" style="border:none;background:none;cursor:pointer;color:inherit;margin-left:4px;">✕</button></span>`).join('') : '<p class="helptext" style="margin:0;">No public holidays configured yet.</p>'}
+            ${(s.publicHolidays || []).length ? s.publicHolidays.slice().sort().map((d) => `<span class="pill pill-other">${d} <button class="pill-x" aria-label="Remove" data-action="settings-remove-holiday" data-date="${d}" >✕</button></span>`).join('') : '<p class="helptext" style="margin:0;">No public holidays configured yet.</p>'}
           </div>
         </div>
       </div>
@@ -2131,7 +2131,7 @@
             <button type="button" class="btn" data-action="settings-add-failure-reason">+ Add reason</button>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            ${(s.failureReasons || []).length ? s.failureReasons.map((r) => `<span class="pill pill-other">${esc(r)} <button data-action="settings-remove-failure-reason" data-reason="${esc(r)}" style="border:none;background:none;cursor:pointer;color:inherit;margin-left:4px;">✕</button></span>`).join('') : '<p class="helptext" style="margin:0;">No failure reasons configured yet.</p>'}
+            ${(s.failureReasons || []).length ? s.failureReasons.map((r) => `<span class="pill pill-other">${esc(r)} <button class="pill-x" aria-label="Remove" data-action="settings-remove-failure-reason" data-reason="${esc(r)}" >✕</button></span>`).join('') : '<p class="helptext" style="margin:0;">No failure reasons configured yet.</p>'}
           </div>
         </div>
       </div>
@@ -6713,7 +6713,7 @@
     const role = state.session ? state.session.role : null;
     if (!roleAllowed(route, role)) { route = homeRoute(role); state.route = route; }
     else if (route !== base) state.route = route;
-    const fab = document.getElementById('aiFab'); if (fab) fab.hidden = !state.session;
+    const fab = document.getElementById('aiFab'); if (fab) fab.hidden = !state.session || (state.route === 'live-map' && window.innerWidth <= 760);
     document.getElementById('content').innerHTML = VIEWS[route]();
     hideViewOnlyButtons(document.getElementById('content'));
     document.querySelectorAll('.bell-count').forEach((el) => { el.textContent = String(notifUi.unread); el.hidden = !notifUi.unread; });

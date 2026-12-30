@@ -1518,3 +1518,46 @@ table.data tfoot td { background: var(--surface-2); border-top: 1px solid var(--
 .live-bar-text .is-error { color: var(--red); font-weight: 600; }
 .live-bar .btn { flex: none; min-height: 44px; }
 .live-bar .live-dot { width: 12px; height: 12px; }
+
+/* ---------- Phone fixes (Dec 2026 check) ---------- */
+/* Long values (emails, notes) wrap instead of pushing the page wider */
+.kv { grid-template-columns: max-content minmax(0, 1fr); }
+.kv dd, .kv dt { min-width: 0; overflow-wrap: anywhere; }
+.status-dot { white-space: normal; overflow-wrap: anywhere; }
+.card, .onb-main, .live-share-text, .live-bar-text { min-width: 0; }
+.cell-sub, .helptext { overflow-wrap: anywhere; }
+/* Ask AI: a small round button on phones, so it doesn't sit on top of fields */
+.ai-fab svg { width: 20px; height: 20px; fill: var(--brand); stroke: none; }
+@media (max-width: 760px) {
+  .ai-fab { width: 50px; height: 50px; min-height: 50px; padding: 0; justify-content: center; border-radius: 50%; right: 14px; bottom: max(14px, calc(env(safe-area-inset-bottom) + 8px)); box-shadow: 0 10px 24px -10px rgba(17,27,53,.5); }
+  .ai-fab svg { display: block; }
+  .ai-fab-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  #content { padding-bottom: 96px; }
+  /* Application steps: one swipeable row inside the screen */
+  .onb-layout { grid-template-columns: minmax(0, 1fr); }
+  .onb-layout > * { min-width: 0; }
+  .stepper { max-width: 100%; }
+  /* Pill switches: one row you can swipe, never squashed onto two lines */
+  .seg { display: flex; flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .seg::-webkit-scrollbar, .stepper::-webkit-scrollbar, .tabs::-webkit-scrollbar { display: none; }
+  .seg button { flex: none; white-space: nowrap; padding: 0 13px; }
+  .tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+  .tab { flex: none; white-space: nowrap; }
+  /* Search boxes and filters use the full width */
+  input.search, .search-input, .toolbar .grow, .toolbar input[type=search], .toolbar input.search { max-width: none; width: 100%; flex: 1 1 100%; }
+  .toolbar > select, .toolbar > input[type=date], .toolbar > input:not([type=search]):not(.search) { flex: 1 1 calc(50% - 6px); min-width: 0; }
+  .search-input input { width: 100%; }
+  /* Small links get a bigger tap area */
+  .link-btn { min-height: 40px; display: inline-flex; align-items: center; }
+  .modal-close, .modal-head [data-action="modal-close"] { min-width: 44px; min-height: 44px; }
+  /* Tables keep a little hint that they scroll sideways */
+  .table-wrap { -webkit-overflow-scrolling: touch; }
+}
+.pill-x { border: 0; background: rgba(17,27,53,.07); color: inherit; cursor: pointer; margin-left: 6px; width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center; font-size: .8rem; }
+.pill-x:hover { background: rgba(17,27,53,.15); }
+.pill:has(.pill-x) { padding-right: 4px; }
+@media (max-width: 760px) {
+  input[type=checkbox], input[type=radio] { width: 20px; height: 20px; }
+  .pill-x { width: 32px; height: 32px; }
+  .checkbox-row { min-height: 40px; display: inline-flex; align-items: center; gap: 8px; }
+}
