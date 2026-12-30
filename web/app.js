@@ -511,6 +511,7 @@
     { id: 'entry', group: 'Day to day', label: 'Daily entry', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.manage' },
     { id: 'records', group: 'Day to day', label: 'Records', roles: ['admin', 'manager', 'staff', 'subadmin'], perm: 'records.view' },
     { id: 'routes', group: 'Day to day', label: 'Routes', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'live-map', group: 'Day to day', label: 'Live map', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'export', group: 'Day to day', label: 'Excel export', roles: ['admin', 'manager', 'staff'] },
     { id: 'drivers', group: 'Drivers', label: 'Drivers', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'applications', group: 'Drivers', label: 'Onboarding', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
@@ -4101,7 +4102,7 @@
     'labour-log': () => viewLabourLog(), 'labour-my-shifts': () => viewLabourMyShifts(), 'labour-my-history': () => viewLabourMyHistory(), 'labour-logs': () => viewLabourLogs(),
     invoices: () => viewInvoices(),
     'driver-submissions': () => viewDriverSubmissions(), 'driver-submit': () => viewDriverSubmit(), 'driver-my-history': () => viewDriverMyHistory(),
-    'driver-route': () => viewDriverRoute(), routes: () => viewRoutesAdmin(),
+    'driver-route': () => viewDriverRoute(), routes: () => viewRoutesAdmin(), 'live-map': () => viewLiveMap(),
     'delivery-blocks': () => viewDeliveryBlocks(),
   };
   // Route planner (Spoke-style)
@@ -5237,36 +5238,43 @@
     if (!el) return;
     const route = (state.routes || []).find((r) => r.id === el.dataset.routeId);
     if (!route) return;
-    let L; try { L = await loadLeaflet(); } catch (e) { el.innerHTML = '<p class="helptext" style="padding:16px;">Map could not load. The stop list below still works.</p>'; return; }
-    if (!document.body.contains(el)) return;
-    routeMap = L.map(el, { zoomControl: true, attributionControl: true });
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(routeMap);
     const pts = [];
-    if (route.start && Number.isFinite(route.start.lat)) {
-      L.marker([route.start.lat, route.start.lng], { icon: L.divIcon({ className: 'route-pin route-pin-start', html: 'S', iconSize: [26, 26] }) }).addTo(routeMap).bindPopup('Start: ' + esc(route.start.label || ''));
-      pts.push([route.start.lat, route.start.lng]);
-    }
+    if (route.start && Number.isFinite(route.start.lat)) pts.push([route.start.lng, route.start.lat]);
+    (route.stops || []).forEach((s) => { if (Number.isFinite(s.lat)) pts.push([s.lng, s.lat]); });
+    if (route.end && Number.isFinite(route.end.lat)) pts.push([route.end.lng, route.end.lat]);
+    const lines = routeLineGeo(route);
+    const straight = !lines.length && pts.length > 1 ? (route.returnToStart && route.start && Number.isFinite(route.start.lat) ? [...pts, [route.start.lng, route.start.lat]] : pts) : null;
+    const drawLine = (m) => {
+      const night = mapNight();
+      const data = { type: 'FeatureCollection', features: (lines.length ? lines : straight ? [straight] : []).map((c) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: c } })) };
+      if (!data.features.length) return;
+      if (m.getSource('bb-route')) { m.getSource('bb-route').setData(data); return; }
+      m.addSource('bb-route', { type: 'geojson', data });
+      m.addLayer({ id: 'bb-route-casing', type: 'line', source: 'bb-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': night ? '#0b1224' : '#ffffff', 'line-width': 8, 'line-opacity': 0.9 } });
+      m.addLayer({ id: 'bb-route-line', type: 'line', source: 'bb-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#df5d1c', 'line-width': 4.5, ...(straight ? { 'line-dasharray': [2, 2] } : {}) } });
+    };
+    const map = await makeMap(el, { center: pts[0] || [WAREHOUSE.lng, WAREHOUSE.lat], zoom: pts.length ? 13 : 11, pitch: 45, cooperative: true, onStyle: drawLine });
+    if (!map || !document.body.contains(el)) { if (map) map.remove(); return; }
+    routeMap = map;
+    const ml = window.maplibregl;
+    const pop = (html) => new ml.Popup({ offset: 16, maxWidth: '260px' }).setHTML(html);
+    if (route.start && Number.isFinite(route.start.lat)) new ml.Marker({ element: pinEl('route-pin-start', 'S') }).setLngLat([route.start.lng, route.start.lat]).setPopup(pop('Start: ' + esc(route.start.label || ''))).addTo(map);
     const next = (route.stops || []).find((s) => s.status === 'pending');
     (route.stops || []).forEach((s, i) => {
+      if (!Number.isFinite(s.lat)) return;
       const cls = s.status === 'delivered' ? 'is-done' : s.status === 'failed' ? 'is-failed' : (next && s.id === next.id ? 'is-next' : '');
       const colour = s.status === 'pending' && !(next && s.id === next.id) ? stopColour(s) : '';
-      L.marker([s.lat, s.lng], { icon: L.divIcon({ className: 'route-pin ' + cls, html: `<span${colour ? ` style="background:${colour};border-color:${colour};color:#fff;"` : ''}>${i + 1}</span>`, iconSize: [26, 26] }) })
-        .addTo(routeMap).bindPopup(`<strong>${i + 1}. ${esc(s.address)}</strong>${s.name ? '<br>' + esc(s.name) : ''}`);
-      pts.push([s.lat, s.lng]);
+      new ml.Marker({ element: pinEl(cls, `<span${colour ? ` style="background:${colour};border-color:${colour};color:#fff;"` : ''}>${i + 1}</span>`) }).setLngLat([s.lng, s.lat])
+        .setPopup(pop(`<div class="live-pop"><strong>${i + 1}. ${esc(s.address)}</strong>${s.name ? `<div class="cell-sub">${esc(s.name)}</div>` : ''}<div class="live-pop-actions"><a class="btn btn-sm btn-primary" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}&travelmode=driving" target="_blank" rel="noopener">Get directions</a></div></div>`)).addTo(map);
     });
-    if (route.end && Number.isFinite(route.end.lat)) {
-      L.marker([route.end.lat, route.end.lng], { icon: L.divIcon({ className: 'route-pin route-pin-start route-pin-end', html: 'E', iconSize: [26, 26] }) }).addTo(routeMap).bindPopup('Finish: ' + esc(route.end.label || ''));
-      pts.push([route.end.lat, route.end.lng]);
-    } else if (route.returnToStart && route.start && Number.isFinite(route.start.lat)) pts.push([route.start.lat, route.start.lng]);
-    const road = Array.isArray(route.geometry) ? route.geometry.filter(Boolean) : [];
-    if (road.length) road.forEach((g) => { try { L.polyline(decodePolyline(g), { color: '#131c2e', weight: 4, opacity: 0.7 }).addTo(routeMap); } catch (e) {} });
-    else if (pts.length > 1) L.polyline(pts, { color: '#131c2e', weight: 3, opacity: 0.45, dashArray: '6 6' }).addTo(routeMap);
-    if (pts.length) routeMap.fitBounds(pts, { padding: [24, 24], maxZoom: 15 });
-    else routeMap.setView([-33.87, 151.21], 10);
-    // Summary box (stops left · total km), like the reference route map.
+    if (route.end && Number.isFinite(route.end.lat)) new ml.Marker({ element: pinEl('route-pin-start route-pin-end', 'E') }).setLngLat([route.end.lng, route.end.lat]).setPopup(pop('Finish: ' + esc(route.end.label || ''))).addTo(map);
+    if (pts.length > 1) { const b = new ml.LngLatBounds(); pts.forEach((p) => b.extend(p)); map.fitBounds(b, { padding: 40, maxZoom: 15, duration: 0 }); }
+    else if (pts.length) map.jumpTo({ center: pts[0], zoom: 15 });
+    // Summary box (stops left, total km), like the reference route map.
     const left = (route.stops || []).filter((s) => s.status === 'pending').length;
-    const Legend = L.Control.extend({ onAdd() { const d = L.DomUtil.create('div', 'route-legend'); d.innerHTML = `<strong>${left}</strong> of ${(route.stops || []).length} stops left<br><strong>${route.distanceKm || 0}</strong> km total`; return d; } });
-    new Legend({ position: 'topright' }).addTo(routeMap);
+    const legend = document.createElement('div'); legend.className = 'route-legend bbmap-legend';
+    legend.innerHTML = `<strong>${left}</strong> of ${(route.stops || []).length} stops left<br><strong>${route.distanceKm || 0}</strong> km total`;
+    el.appendChild(legend);
   }
   function navLinks(s) {
     const g = `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}&travelmode=driving`;
@@ -6034,8 +6042,8 @@
     const route = todaysRoute(driverId);
     const header = `<div class="view-header"><div><h1>Route</h1><div class="sub">${fmtDateHuman(todayStr())}</div></div></div>`;
     if (routeUi.photo && !routeUi.busy) return header + routePhotoReview();
-    if (route && !routeUi.busy) return header + routeDetail(route, true);
-    return header + routeUploadCard();
+    if (route && !routeUi.busy) return header + liveShareCard() + routeDetail(route, true);
+    return header + liveShareCard() + routeUploadCard();
   }
   function viewRoutesAdmin() {
     const date = routeUi.adminDate || todayStr();
@@ -6049,7 +6057,7 @@
     }
     return `
       <div class="view-header"><div><h1>Routes</h1><div class="sub">Drivers' planned routes and progress</div></div>
-        <div class="view-actions"><input type="date" value="${date}" data-onchange="route-admin-date" aria-label="Date"><button class="btn" data-action="route-admin-refresh">Refresh</button></div></div>
+        <div class="view-actions"><button class="btn btn-primary" data-action="nav" data-route="live-map">Live map</button><input type="date" value="${date}" data-onchange="route-admin-date" aria-label="Date"><button class="btn" data-action="route-admin-refresh">Refresh</button></div></div>
       ${list.length ? `<div class="route-admin-grid">${list.map((r) => {
         const c = routeCounts(r); const pct = c.stops ? Math.round((c.done / c.stops) * 100) : 0;
         return `<div class="card route-admin-card">
@@ -6696,6 +6704,7 @@
     document.querySelectorAll('.bell-count').forEach((el) => { el.textContent = String(notifUi.unread); el.hidden = !notifUi.unread; });
     if (route === 'driver-route' || route === 'routes') saveRouteDraftSoon();
     if (document.getElementById('routeMap')) initRouteMap(); else if (routeMap) { try { routeMap.remove(); } catch (e) {} routeMap = null; }
+    if (document.getElementById('liveMap')) initLiveMap(); else if (liveUi.map) liveTeardown();
     const topbarTitle = document.getElementById('topbar-title');
     if (topbarTitle) { const item = NAV.find((n) => n.id === route); topbarTitle.textContent = item ? item.label : ''; }
   }
@@ -11364,6 +11373,291 @@
       toast(id ? 'Changes saved.' : 'Call saved.', 'ok');
       renderView();
     },
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3D maps (MapLibre GL 5 + OpenFreeMap, no API key). Used by the Routes map and
+  // the Live map. Day and night styles; pins are DOM markers so they survive a
+  // style change, and any lines/3D layers are added back after each change.
+  const MAP_STYLES = { day: 'https://tiles.openfreemap.org/styles/liberty', night: 'https://tiles.openfreemap.org/styles/dark' };
+  const MAP_CREDIT = '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">&copy; OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+  // 57 Loftus Rd, Yennora NSW
+  const WAREHOUSE = { name: 'Yennora warehouse', address: '57 Loftus Rd, Yennora NSW', lng: 150.9668, lat: -33.8628 };
+  const mapNight = () => { try { return localStorage.getItem('bb-map-night') === '1'; } catch { return false; } };
+  async function loadMapLibre() {
+    if (!document.querySelector('link[data-maplibre]')) {
+      const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'vendor/maplibre-gl.css'; l.dataset.maplibre = '1'; document.head.appendChild(l);
+    }
+    await loadScriptOnce('vendor/maplibre-gl-csp.js');
+    if (!window.maplibregl) throw new Error('Map library did not load');
+    window.maplibregl.setWorkerUrl(new URL('vendor/maplibre-gl-csp-worker.js', location.href).href);
+    return window.maplibregl;
+  }
+  function mapFailed(el, why) {
+    if (!el || el.querySelector('.bbmap-error')) return;
+    const d = document.createElement('div'); d.className = 'bbmap-error'; d.setAttribute('role', 'alert');
+    d.innerHTML = `<strong>The map couldn\u2019t load</strong><span>${esc(why || 'Check your internet connection and refresh the page.')}</span><button type="button" class="btn btn-sm" data-action="map-retry">Try again</button>`;
+    el.appendChild(d);
+  }
+  function add3dBuildings(map) {
+    const style = map.getStyle(); if (!style) return;
+    if (style.layers.some((l) => l.type === 'fill-extrusion')) return;
+    const src = Object.keys(style.sources).find((k) => style.sources[k].type === 'vector');
+    if (!src) return;
+    const night = mapNight();
+    const firstLabel = (style.layers.find((l) => l.type === 'symbol') || {}).id;
+    try {
+      map.addLayer({ id: 'bb-3d', type: 'fill-extrusion', source: src, 'source-layer': 'building', minzoom: 14,
+        paint: { 'fill-extrusion-color': night ? '#27324d' : '#ddd6cb', 'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8], 'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0], 'fill-extrusion-opacity': 0.85 } }, firstLabel);
+    } catch (e) {}
+  }
+  /** A ready-to-use map: 3D buildings, credit, zoom limit, day/night and "My location" buttons. */
+  async function makeMap(el, opts) {
+    let ml;
+    try { ml = await loadMapLibre(); } catch (e) { mapFailed(el, 'The map files didn\u2019t download. Check your connection and refresh.'); return null; }
+    if (!document.body.contains(el)) return null;
+    let map;
+    try {
+      map = new ml.Map({ container: el, style: MAP_STYLES[mapNight() ? 'night' : 'day'], center: opts.center || [WAREHOUSE.lng, WAREHOUSE.lat], zoom: opts.zoom || 13,
+        pitch: opts.pitch != null ? opts.pitch : 45, bearing: opts.bearing || 0, minZoom: 9, maxZoom: 19, maxPitch: 70, attributionControl: false, cooperativeGestures: !!opts.cooperative });
+    } catch (e) { mapFailed(el, 'This browser can\u2019t show 3D maps (WebGL is off). Try Chrome or Safari.'); return null; }
+    map.addControl(new ml.AttributionControl({ compact: false, customAttribution: MAP_CREDIT }), 'bottom-right');
+    map.addControl(new ml.NavigationControl({ visualizePitch: true }), 'top-right');
+    map.addControl(new ml.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: false, showAccuracyCircle: true }), 'top-right');
+    // Day / night
+    map.addControl({
+      onAdd() {
+        const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group';
+        d.innerHTML = `<button type="button" class="bbmap-daynight" title="Day or night map" aria-label="Switch to ${mapNight() ? 'day' : 'night'} map">${mapNight() ? '\u2600' : '\u263E'}</button>`;
+        d.firstChild.addEventListener('click', () => {
+          const night = !mapNight(); try { localStorage.setItem('bb-map-night', night ? '1' : '0'); } catch {}
+          d.firstChild.textContent = night ? '\u2600' : '\u263E'; d.firstChild.setAttribute('aria-label', `Switch to ${night ? 'day' : 'night'} map`);
+          el.classList.toggle('is-night', night);
+          map.setStyle(MAP_STYLES[night ? 'night' : 'day']);
+        });
+        return d;
+      }, onRemove() {},
+    }, 'top-right');
+    el.classList.toggle('is-night', mapNight());
+    let loaded = false;
+    map.on('style.load', () => { loaded = true; add3dBuildings(map); if (opts.onStyle) try { opts.onStyle(map); } catch (e) { console.warn(e); } });
+    map.on('error', (e) => { if (!loaded) mapFailed(el, 'The map service didn\u2019t answer. Check your connection and try again.'); else console.warn('map', e && e.error); });
+    setTimeout(() => { if (!loaded && document.body.contains(el)) mapFailed(el); }, 20000);
+    return map;
+  }
+  function routeLineGeo(route) {
+    const road = Array.isArray(route.geometry) ? route.geometry.filter(Boolean) : [];
+    const lines = [];
+    road.forEach((g) => { try { lines.push(decodePolyline(g).map(([la, ln]) => [ln, la])); } catch (e) {} });
+    return lines;
+  }
+  function pinEl(cls, html) { const d = document.createElement('div'); d.className = 'route-pin ' + cls; d.innerHTML = html; return d; }
+
+  // Live locations: the driver's phone sends its spot every 5 seconds while
+  // a delivery is on; the office watches them on the Live map.
+  const liveShare = { on: false, watch: null, timer: null, last: null, sentAt: 0, wake: null, error: '', serverOn: null, ticker: null };
+  async function liveKeepAwake() {
+    try { if ('wakeLock' in navigator && document.visibilityState === 'visible' && !liveShare.wake) { liveShare.wake = await navigator.wakeLock.request('screen'); liveShare.wake.addEventListener('release', () => { liveShare.wake = null; }); } } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', () => { if (liveShare.on && document.visibilityState === 'visible') { liveKeepAwake(); liveSend(); } });
+  async function liveSend() {
+    const p = liveShare.last; if (!liveShare.on || !p) return;
+    try {
+      const route = todaysRoute(currentDriverId());
+      const r = await fetch('/api/live/me', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-requested-with': 'uma' },
+        body: JSON.stringify({ lat: p.latitude, lng: p.longitude, accuracy: p.accuracy, heading: p.heading, speed: p.speed, routeId: route ? route.id : '' }) });
+      if (r.ok) { liveShare.sentAt = Date.now(); liveShare.error = ''; }
+      else { const d = await r.json().catch(() => ({})); liveShare.error = d.error || 'Couldn\u2019t send your location.'; }
+    } catch { liveShare.error = 'No internet. Your location will send again when you\u2019re back online.'; }
+    liveStatusPaint();
+  }
+  function liveStart() {
+    if (!('geolocation' in navigator)) { toast('This phone can\u2019t share its location.', 'err'); return; }
+    liveShare.on = true; liveShare.error = '';
+    liveShare.watch = navigator.geolocation.watchPosition((pos) => {
+      const first = !liveShare.last; liveShare.last = pos.coords; if (first) liveSend();
+    }, (err) => {
+      liveShare.error = err.code === 1 ? 'Location is blocked. Allow location for this site in your phone\u2019s settings, then press Start delivery again.' : 'Can\u2019t find your location yet. Move near a window or outside.';
+      if (err.code === 1) liveStop(true);
+      liveStatusPaint();
+    }, { enableHighAccuracy: true, maximumAge: 4000, timeout: 20000 });
+    liveShare.timer = setInterval(liveSend, 5000);
+    liveShare.ticker = setInterval(liveStatusPaint, 1000);
+    liveKeepAwake();
+    renderView();
+  }
+  async function liveStop(keepError) {
+    liveShare.on = false;
+    if (liveShare.watch != null) navigator.geolocation.clearWatch(liveShare.watch);
+    clearInterval(liveShare.timer); clearInterval(liveShare.ticker);
+    liveShare.watch = null; liveShare.timer = null; liveShare.ticker = null; liveShare.last = null; liveShare.sentAt = 0;
+    try { if (liveShare.wake) await liveShare.wake.release(); } catch {}
+    liveShare.wake = null; if (!keepError) liveShare.error = '';
+    try { await fetch('/api/live/me', { method: 'DELETE', credentials: 'same-origin', headers: { 'x-requested-with': 'uma' } }); } catch {}
+    liveShare.serverOn = false;
+    renderView();
+  }
+  function liveStatusText() {
+    if (!liveShare.on) return '';
+    if (liveShare.error) return liveShare.error;
+    if (!liveShare.sentAt) return 'Finding your location\u2026';
+    const s = Math.round((Date.now() - liveShare.sentAt) / 1000);
+    return `Sharing your location \u00b7 last sent ${s <= 1 ? 'just now' : `${s} seconds ago`}`;
+  }
+  function liveStatusPaint() { const el = document.getElementById('liveShareStatus'); if (el) { el.textContent = liveStatusText(); el.classList.toggle('is-error', !!liveShare.error); } }
+  function liveShareCard() {
+    if (liveShare.serverOn === null && !liveShare.checking) {
+      liveShare.checking = true;
+      fetch('/api/live/me', { credentials: 'same-origin', cache: 'no-store' }).then((r) => r.json()).then((d) => { liveShare.serverOn = !!d.sharing; }).catch(() => { liveShare.serverOn = false; }).finally(() => { liveShare.checking = false; if (state.route === 'driver-route' && liveShare.serverOn) renderView(); });
+    }
+    if (liveShare.on) {
+      return `<section class="live-share is-on" aria-live="polite">
+        <span class="live-dot" aria-hidden="true"></span>
+        <div class="live-share-text"><strong>Delivery on</strong><span id="liveShareStatus" class="${liveShare.error ? 'is-error' : ''}">${esc(liveStatusText())}</span><span class="cell-sub">Keep this page open. The screen stays on while you deliver.</span></div>
+        <button type="button" class="btn btn-danger" data-action="live-stop">Delivery finished</button>
+      </section>`;
+    }
+    return `<section class="live-share">
+      <div class="live-share-text"><strong>${liveShare.serverOn ? 'Your delivery is still on' : 'Share your location while you deliver'}</strong>
+        <span>Your location is shared with the office <strong>only during a delivery</strong>: from when you press Start delivery until you press Delivery finished. It\u2019s never kept after that.</span>
+        ${liveShare.error ? `<span class="is-error">${esc(liveShare.error)}</span>` : ''}</div>
+      <div class="live-share-actions">
+        <button type="button" class="btn btn-primary" data-action="live-start">${liveShare.serverOn ? 'Continue sharing' : 'Start delivery'}</button>
+        ${liveShare.serverOn ? '<button type="button" class="btn" data-action="live-stop">Delivery finished</button>' : ''}
+      </div>
+    </section>`;
+  }
+
+  // The office's Live map
+  const liveUi = { map: null, el: null, markers: new Map(), drivers: [], timer: null, ticker: null, warehouse: null, focus: '', fitted: false, error: '' };
+  function liveAgeText(sec) {
+    if (sec == null) return '';
+    if (sec < 5) return 'just now';
+    if (sec < 60) return `${sec} seconds ago`;
+    if (sec < 3600) { const m = Math.round(sec / 60); return `${m} minute${m === 1 ? '' : 's'} ago`; }
+    const h = Math.round(sec / 3600); return `${h} hour${h === 1 ? '' : 's'} ago`;
+  }
+  function liveAge(d) { return Math.max(0, Math.round((Date.now() - Date.parse(d.at)) / 1000)); }
+  function liveRouteFor(d) { return (state.routes || []).find((r) => r.id === d.routeId) || (state.routes || []).find((r) => r.driverId === d.driverId && r.date === todayStr() && r.status !== 'archived') || null; }
+  function viewLiveMap() {
+    return `
+      <div class="view-header live-header"><div><h1>Live map</h1><div class="sub">Drivers on a delivery right now. Their phones send a new spot every 5 seconds.</div></div>
+        <div class="view-actions"><button class="btn" data-action="nav" data-route="routes">Routes</button></div></div>
+      <div class="live-wrap">
+        <div id="liveMap" class="live-map" aria-label="Map of drivers"></div>
+        <aside class="live-panel" id="livePanel" aria-label="Drivers on a delivery">${livePanelHtml()}</aside>
+      </div>`;
+  }
+  function livePanelHtml() {
+    const ds = liveUi.drivers;
+    const head = `<div class="live-panel-head"><strong>${ds.length ? `${ds.length} driver${ds.length === 1 ? '' : 's'} on a delivery` : 'Nobody on a delivery'}</strong></div>`;
+    if (liveUi.error) return head + `<p class="helptext">${esc(liveUi.error)}</p>`;
+    if (!ds.length) return head + '<p class="helptext">When a driver presses <strong>Start delivery</strong> on their Route page, they show up here.</p>';
+    return head + `<ul class="live-list">${ds.map((d) => {
+      const age = liveAge(d); const stale = age > 60; const r = liveRouteFor(d); const c = r ? routeCounts(r) : null;
+      return `<li><button type="button" class="live-row ${stale ? 'is-stale' : ''} ${liveUi.focus === d.driverId ? 'is-focus' : ''}" data-action="live-focus" data-id="${esc(d.driverId)}">
+        <span class="live-row-dot" aria-hidden="true"></span>
+        <span class="live-row-main"><strong>${esc(d.name)}</strong><span class="cell-sub" data-live-age="${esc(d.driverId)}">${stale ? 'Location stopped \u00b7 ' : ''}Last update ${liveAgeText(age)}</span>${c ? `<span class="cell-sub">${c.done} of ${c.stops} stops done</span>` : ''}</span>
+      </button></li>`;
+    }).join('')}</ul>`;
+  }
+  function liveVehicleIcon(d) {
+    const el = document.createElement('div'); el.className = 'live-marker';
+    el.innerHTML = `<span class="live-marker-pulse"></span><span class="live-marker-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg></span><span class="live-marker-name"></span>`;
+    return el;
+  }
+  function livePopupHtml(d) {
+    const age = liveAge(d); const r = liveRouteFor(d); const c = r ? routeCounts(r) : null;
+    return `<div class="live-pop"><strong>${esc(d.name)}</strong>
+      <div class="${age > 60 ? 'txt-warn' : 'cell-sub'}">${age > 60 ? 'Location stopped. ' : ''}Last update ${liveAgeText(age)}</div>
+      ${c ? `<div class="cell-sub">${c.done} of ${c.stops} stops done \u00b7 ${c.parcels} parcels</div>` : ''}
+      <div class="live-pop-actions"><a class="btn btn-sm btn-primary" href="https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lng}&travelmode=driving" target="_blank" rel="noopener">Get directions</a>${r ? `<button type="button" class="btn btn-sm" data-action="live-view-route" data-id="${esc(r.id)}">View route</button>` : ''}</div></div>`;
+  }
+  // Glide a marker to its new spot instead of jumping.
+  function liveGlide(m, to) {
+    const from = m.getLngLat(); const t0 = performance.now(); const dur = 1600;
+    const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || (Math.abs(from.lng - to[0]) < 1e-7 && Math.abs(from.lat - to[1]) < 1e-7)) { m.setLngLat(to); return; }
+    cancelAnimationFrame(m._glide);
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / dur); const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      m.setLngLat([from.lng + (to[0] - from.lng) * e, from.lat + (to[1] - from.lat) * e]);
+      if (k < 1) m._glide = requestAnimationFrame(step);
+    };
+    m._glide = requestAnimationFrame(step);
+  }
+  function livePaint() {
+    const map = liveUi.map; if (!map || !window.maplibregl) return;
+    const seen = new Set();
+    for (const d of liveUi.drivers) {
+      seen.add(d.driverId);
+      let m = liveUi.markers.get(d.driverId);
+      const stale = liveAge(d) > 60;
+      if (!m) {
+        const el = liveVehicleIcon(d);
+        m = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([d.lng, d.lat]).setPopup(new maplibregl.Popup({ offset: 64, closeButton: true, maxWidth: '260px' })).addTo(map);
+        el.addEventListener('click', () => { liveUi.focus = d.driverId; });
+        liveUi.markers.set(d.driverId, m);
+      } else liveGlide(m, [d.lng, d.lat]);
+      const el = m.getElement();
+      el.querySelector('.live-marker-name').textContent = d.name.split(' ')[0];
+      el.classList.toggle('is-stale', stale);
+      el.setAttribute('aria-label', `${d.name}, last update ${liveAgeText(liveAge(d))}`);
+      m.getPopup().setHTML(livePopupHtml(d));
+    }
+    for (const [id, m] of liveUi.markers) if (!seen.has(id)) { m.remove(); liveUi.markers.delete(id); }
+    if (!liveUi.fitted && liveUi.drivers.length) {
+      liveUi.fitted = true;
+      const b = new maplibregl.LngLatBounds();
+      liveUi.drivers.forEach((d) => b.extend([d.lng, d.lat])); b.extend([WAREHOUSE.lng, WAREHOUSE.lat]);
+      map.fitBounds(b, { padding: { top: 70, bottom: 70, left: 70, right: 70 }, maxZoom: 15.5, pitch: 50, duration: 900 });
+    }
+    const panel = document.getElementById('livePanel'); if (panel) panel.innerHTML = livePanelHtml();
+  }
+  async function livePoll() {
+    try {
+      const r = await fetch('/api/live', { credentials: 'same-origin', cache: 'no-store' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { liveUi.error = d.error || 'Couldn\u2019t get driver locations.'; }
+      else { liveUi.error = ''; liveUi.drivers = d.drivers || []; }
+    } catch { liveUi.error = 'No internet. Trying again\u2026'; }
+    livePaint();
+  }
+  function liveTeardown() {
+    clearInterval(liveUi.timer); clearInterval(liveUi.ticker); liveUi.timer = null; liveUi.ticker = null;
+    if (liveUi.map) { try { liveUi.map.remove(); } catch (e) {} }
+    liveUi.map = null; liveUi.el = null; liveUi.markers.clear(); liveUi.fitted = false; liveUi.warehouse = null;
+  }
+  async function initLiveMap() {
+    const holder = document.getElementById('liveMap'); if (!holder) return;
+    // The page redraws now and then: keep the same map instead of starting again.
+    if (liveUi.map && liveUi.el) { holder.replaceWith(liveUi.el); liveUi.map.resize(); livePaint(); return; }
+    liveUi.el = holder;
+    const map = await makeMap(holder, { center: [WAREHOUSE.lng, WAREHOUSE.lat], zoom: 15.5, pitch: 50, bearing: -17 });
+    if (!map) { liveUi.el = null; return; }
+    liveUi.map = map;
+    const wh = pinEl('route-pin-start live-warehouse', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10l9-6 9 6v10H3z"/><path d="M8 20v-6h8v6"/></svg>');
+    wh.setAttribute('aria-label', WAREHOUSE.name);
+    liveUi.warehouse = new maplibregl.Marker({ element: wh }).setLngLat([WAREHOUSE.lng, WAREHOUSE.lat])
+      .setPopup(new maplibregl.Popup({ offset: 20 }).setHTML(`<div class="live-pop"><strong>${esc(WAREHOUSE.name)}</strong><div class="cell-sub">${esc(WAREHOUSE.address)}</div><div class="live-pop-actions"><a class="btn btn-sm btn-primary" href="https://www.google.com/maps/dir/?api=1&destination=${WAREHOUSE.lat},${WAREHOUSE.lng}&travelmode=driving" target="_blank" rel="noopener">Get directions</a></div></div>`)).addTo(map);
+    await livePoll();
+    liveUi.timer = setInterval(() => { if (document.visibilityState === 'visible') livePoll(); }, 5000);
+    liveUi.ticker = setInterval(() => {
+      for (const d of liveUi.drivers) { const el = document.querySelector(`[data-live-age="${CSS.escape(d.driverId)}"]`); if (el) { const a = liveAge(d); el.textContent = `${a > 60 ? 'Location stopped \u00b7 ' : ''}Last update ${liveAgeText(a)}`; } const m = liveUi.markers.get(d.driverId); if (m) m.getElement().classList.toggle('is-stale', liveAge(d) > 60); }
+    }, 1000);
+  }
+  Object.assign(ACTIONS, {
+    'live-start': () => liveStart(),
+    'live-stop': async () => { if (await confirmDialog('Finish the delivery and stop sharing your location?', { okLabel: 'Delivery finished' })) liveStop(); },
+    'live-focus': (el) => {
+      const d = liveUi.drivers.find((x) => x.driverId === el.dataset.id); const m = liveUi.markers.get(el.dataset.id);
+      if (!d || !liveUi.map) return;
+      liveUi.focus = d.driverId; liveUi.map.flyTo({ center: [d.lng, d.lat], zoom: 16.5, pitch: 55, duration: 1100 });
+      if (m && !m.getPopup().isOpen()) m.togglePopup();
+      const panel = document.getElementById('livePanel'); if (panel) panel.innerHTML = livePanelHtml();
+    },
+    'live-view-route': (el) => { routeUi.viewId = el.dataset.id; setRoute('routes'); },
+    'map-retry': () => { liveTeardown(); renderView(); },
   });
 
   boot();

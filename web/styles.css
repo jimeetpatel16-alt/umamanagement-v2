@@ -1182,3 +1182,87 @@ td.cell-actions .btn { margin: 2px 0; }
   .pr-bank-name { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) { .pr-bar > span { transition: none; } }
+
+/* ---------- 3D maps (MapLibre) ---------- */
+.route-map { position: relative; }
+.route-map { height: 380px; }
+.maplibregl-map .maplibregl-ctrl-group button { width: 44px; height: 44px; }
+.maplibregl-ctrl-group button + button { border-top: 1px solid var(--line); }
+.bbmap-daynight { font-size: 1.2rem; line-height: 1; color: var(--ink); }
+.maplibregl-ctrl-attrib { font-size: 11px; background: rgba(255,255,255,.85); }
+.maplibregl-ctrl-attrib a { color: var(--ink-2); }
+.is-night .maplibregl-ctrl-group { background: #1f2c4f; }
+.is-night .maplibregl-ctrl-group button + button { border-top-color: rgba(255,255,255,.12); }
+.is-night .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+.is-night .bbmap-daynight { color: #ffd37a; }
+.is-night .maplibregl-ctrl-attrib { background: rgba(19,31,60,.85); color: #c3c8d4; }
+.is-night .maplibregl-ctrl-attrib a { color: #e6e9f0; }
+.maplibregl-popup-content { border-radius: var(--radius-lg); padding: 12px 14px; font-family: var(--font); box-shadow: var(--shadow-pop); }
+.maplibregl-popup-close-button { width: 32px; height: 32px; font-size: 18px; }
+.live-pop { display: grid; gap: 4px; min-width: 180px; padding-right: 14px; }
+.live-pop-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.live-pop-actions .btn { min-height: 44px; }
+.bbmap-legend { position: absolute; top: 10px; left: 10px; z-index: 2; }
+.bbmap-error {
+  position: absolute; inset: 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 6px; text-align: center;
+  padding: 20px; background: var(--surface-2); color: var(--ink-2);
+}
+.bbmap-error strong { color: var(--ink); font-size: 1.05rem; }
+.bbmap-error .btn { min-height: 44px; margin-top: 6px; }
+
+/* Driver: share location during a delivery */
+.live-share {
+  display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  border: 1px solid var(--line); border-left: 4px solid var(--brand); border-radius: var(--radius-lg);
+  background: var(--surface); padding: 14px 16px; margin-bottom: 14px;
+}
+.live-share.is-on { border-left-color: var(--ok); background: var(--ok-tint); }
+.live-share-text { display: grid; gap: 3px; flex: 1 1 260px; min-width: 0; }
+.live-share-text .is-error { color: var(--red); font-weight: 600; }
+.live-share-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.live-share .btn { min-height: 48px; padding-inline: 20px; }
+.live-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 rgba(31,122,77,.5); animation: live-pulse 1.8s infinite; flex: none; }
+@keyframes live-pulse { 0% { box-shadow: 0 0 0 0 rgba(31,122,77,.5); } 70% { box-shadow: 0 0 0 12px rgba(31,122,77,0); } 100% { box-shadow: 0 0 0 0 rgba(31,122,77,0); } }
+@media (max-width: 560px) { .live-share .btn { width: 100%; } .live-share-actions { width: 100%; } }
+
+/* Office: Live map */
+.live-wrap { position: relative; height: calc(100vh - 170px); min-height: 460px; border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--line); }
+.live-wrap > .live-map, .live-wrap > .live-map.maplibregl-map { position: absolute; inset: 0; width: 100%; height: 100%; background: var(--surface-3); }
+.live-panel {
+  position: absolute; top: 12px; left: 12px; z-index: 3; width: 290px; max-height: calc(100% - 60px); overflow-y: auto;
+  background: rgba(255,255,255,.96); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); padding: 12px;
+}
+.live-panel-head { margin-bottom: 8px; }
+.live-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.live-row {
+  display: flex; gap: 10px; align-items: flex-start; width: 100%; min-height: 44px; text-align: left; font: inherit; color: inherit;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 9px 10px; cursor: pointer;
+}
+.live-row:hover, .live-row.is-focus { border-color: var(--brand); }
+.live-row:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.live-row-main { display: grid; gap: 1px; min-width: 0; }
+.live-row-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); margin-top: 6px; flex: none; }
+.live-row.is-stale .live-row-dot { background: var(--amber); }
+.live-row.is-stale [data-live-age] { color: var(--amber-ink); font-weight: 600; }
+.live-marker { position: relative; display: grid; justify-items: center; cursor: pointer; }
+.live-marker-badge {
+  position: relative; z-index: 1; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--brand); color: #fff; border: 3px solid #fff; box-shadow: 0 4px 12px rgba(19,31,60,.35);
+}
+.live-marker-badge svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.live-marker-name { margin-top: 3px; background: var(--nav); color: #fff; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+.live-marker-pulse { position: absolute; top: 0; left: 50%; width: 40px; height: 40px; margin-left: -20px; border-radius: 50%; background: rgba(223,93,28,.35); animation: live-ring 2s infinite; }
+@keyframes live-ring { 0% { transform: scale(1); opacity: .8; } 100% { transform: scale(2.2); opacity: 0; } }
+.live-marker.is-stale .live-marker-badge { background: #8a93a6; }
+.live-marker.is-stale .live-marker-pulse { display: none; }
+.live-warehouse { width: 38px; height: 38px; display: grid; place-items: center; }
+.live-warehouse svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+@media (max-width: 760px) {
+  .live-header .sub { display: none; }
+  .live-wrap { height: calc(100vh - 150px); min-height: 420px; border-radius: var(--radius); }
+  .live-panel { top: auto; bottom: 30px; left: 8px; right: 8px; width: auto; max-height: 38%; }
+}
+@media (prefers-reduced-motion: reduce) { .live-dot, .live-marker-pulse { animation: none; } }
+.maplibregl-marker.route-pin { width: 26px; height: 26px; cursor: pointer; }
+.maplibregl-marker.route-pin.is-next { width: 32px; height: 32px; font-size: 13px; }
+.maplibregl-marker.live-warehouse { width: 38px; height: 38px; }
