@@ -5,7 +5,7 @@ import type { AppEnv } from './env.js';
 import { webcrypto as crypto } from 'node:crypto';
 import {
   Account, BANK_SETTINGS, STAFF_SETTINGS_KEYS, SUBADMIN_COMPANY_FIELDS, Scope, can, companyRefInScope, driverCompanyIds, isElevated,
-  recordInScope, safeAccount, staffCanRead, staffCanWrite, staffPages, subadminScope, subadminView, subadminVisible, ELEVATED_ROLES, ALL_ROLES,
+  recordInScope, safeAccount, staffCanRead, staffCanWrite, staffPages, subadminScope, subadminView, subadminVisible, ELEVATED_ROLES, ALL_ROLES, ADMIN_PERMISSIONS, SUBADMIN_PERMISSIONS,
 } from './access.js';
 import {
   authRoutes, currentAccount, deleteLogin, fail, json, jsonBody, clientIp, loginSecuritySummary, normalizeMobile, syncAuthFromProfile, userAdminRoutes,
@@ -905,9 +905,13 @@ async function api(request: Request, env: Env): Promise<Response> {
     try { saved = await saveDocument(env, collection, id, body, writeMode, account); }
     catch (error) { return fail(error instanceof Error ? error.message : 'Could not save record.'); }
     if (collection === 'staff' && existing && (body.role !== undefined || body.companyIds !== undefined || body.permissions !== undefined || body.adminPermissions !== undefined || body.active !== undefined)) {
-      const roleChanged = String(existing.role) !== String(saved?.role);
-      const accessChanged = JSON.stringify([existing.companyIds, existing.permissions, existing.adminPermissions, existing.active]) !== JSON.stringify([saved?.companyIds, saved?.permissions, saved?.adminPermissions, saved?.active]);
-      if (roleChanged || accessChanged) await securityAlert(env, id, `Access changed for ${saved?.name}`, `${account.name} changed ${saved?.name}'s ${roleChanged ? `role to ${roleLabel(String(saved?.role))}` : 'access'}.`, isElevated({ role: String(saved?.role) }) || isElevated({ role: String(existing.role) }));
+      // Compare the access the person actually ends up with, not the raw saved fields:
+      // the same access saved in another order (or [] instead of nothing) is not a change.
+      const changes = await describeAccessChange(env, safeAccount(id, existing), safeAccount(id, saved || {}));
+      if (changes.length) {
+        const who = account.id === id ? `${account.name} changed their own access` : `${account.name} changed ${saved?.name}'s access`;
+        await securityAlert(env, id, `Access changed for ${saved?.name}`, `${who}: ${changes.join('; ')}.`, isElevated({ role: String(saved?.role) }) || isElevated({ role: String(existing.role) }));
+      }
     }
     if (collection === 'companies' && account.role === 'subadmin') {
       await notify(env, await recipientsFor(env, { companyIds: [] }), { type: 'company_updated', title: `${account.name} updated ${saved?.name}`, body: `${account.name} (Admin) changed the details of ${saved?.name}.`, link: 'companies', companyIds: [id] });
@@ -973,6 +977,28 @@ async function api(request: Request, env: Env): Promise<Response> {
     return json({ ok: true });
   }
   return fail('Method not allowed.', 405);
+}
+
+/** What really changed in someone's access, in plain words. Empty when nothing did. */
+async function describeAccessChange(env: AppEnv, before: Account, after: Account) {
+  const out: string[] = [];
+  const set = (a: unknown) => [...new Set((Array.isArray(a) ? a : []).map(String))].sort();
+  const diff = (a: unknown, b: unknown) => { const A = set(a), B = set(b); return { added: B.filter((x) => !A.includes(x)), removed: A.filter((x) => !B.includes(x)) }; };
+  if (before.kind !== after.kind || before.role !== after.role) out.push(`role changed from ${roleLabel(before.kind || before.role)} to ${roleLabel(after.kind || after.role)}`);
+  if (before.active !== after.active) out.push(after.active ? 'login turned back on' : 'login turned off');
+  const co = diff(before.companyIds, after.companyIds);
+  if (co.added.length || co.removed.length) {
+    const names = new Map((await env.store.list('companies')).map((c) => [c.id, String(c.data?.name || c.id)]));
+    if (co.added.length) out.push(`companies added: ${co.added.map((x) => names.get(x) || x).join(', ')}`);
+    if (co.removed.length) out.push(`companies removed: ${co.removed.map((x) => names.get(x) || x).join(', ')}`);
+  }
+  const label = (x: string) => ADMIN_PERMISSIONS[x] || SUBADMIN_PERMISSIONS[x] || x;
+  for (const [k, what] of [['permissions', 'permissions'], ['adminPermissions', 'admin permissions'], ['pages', 'pages']] as const) {
+    const d = diff((before as any)[k], (after as any)[k]);
+    if (d.added.length) out.push(`${what} added: ${d.added.map(label).join(', ')}`);
+    if (d.removed.length) out.push(`${what} removed: ${d.removed.map(label).join(', ')}`);
+  }
+  return out;
 }
 
 export async function handleApi(request: Request, env: Env): Promise<Response> {
