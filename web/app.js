@@ -515,6 +515,7 @@
     { id: 'export', group: 'Day to day', label: 'Excel export', roles: ['admin', 'manager', 'staff'] },
     { id: 'drivers', group: 'Drivers', label: 'Drivers', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'applications', group: 'Drivers', label: 'Onboarding', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
+    { id: 'driver-invites', group: 'Drivers', label: 'Invite drivers', roles: ['admin', 'manager', 'subadmin', 'staff', 'support'] },
     { id: 'documents', group: 'Drivers', label: 'Documents', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view' },
     { id: 'driver-review', group: 'Drivers', label: 'Driver', roles: ['admin', 'manager', 'subadmin'], perm: 'drivers.view', hidden: true },
     { id: 'driver-submissions', group: 'Drivers', label: 'Submissions', roles: ['admin', 'manager', 'subadmin'], perm: 'records.view' },
@@ -577,9 +578,9 @@
     const nav = NAV.find((n) => n.id === route);
     if (!nav || !nav.roles) return true;
     if (route === 'account') return !!role;
-    if ((route === 'payment-sheets' || route === 'pay-run') && isViewOnly()) return false;
+    if ((route === 'payment-sheets' || route === 'pay-run' || route === 'driver-invites') && isViewOnly()) return false;
     if (role === 'driver' && !driverCanWork() && route !== 'onboarding') return false;
-    if (role === 'staff') return staffPageList(state.session && state.session.pages).includes(route);
+    if (role === 'staff') return route === 'driver-invites' || staffPageList(state.session && state.session.pages).includes(route);
     if (!nav.roles.includes(role)) return false;
     if (nav.perm && (role === 'subadmin' || role === 'admin')) return role === 'admin' && !(nav.perm in ADMIN_PERMS_LIST) ? true : hasPerm(nav.perm);
     return true;
@@ -2444,28 +2445,31 @@
   // Registration (sign-in screen)
   async function startRegistration() {
     const code = (location.hash.match(/^#register=([A-Za-z0-9]+)/) || [])[1] || '';
+    const invite = (location.hash.match(/^#invite=([A-Za-z0-9]+)/) || [])[1] || '';
     gateReset('register', { message: '' });
-    gateUi.reg = { loading: true, code };
+    gateUi.reg = { loading: true, code, invite };
     renderGate();
     try {
-      const r = await fetch('/api/register/options' + (code ? `?code=${encodeURIComponent(code)}` : ''));
-      gateUi.reg = Object.assign(await r.json(), { code });
-    } catch (e) { gateUi.reg = { open: false, companies: [], code }; }
+      const r = await fetch('/api/register/options' + (invite ? `?invite=${encodeURIComponent(invite)}` : code ? `?code=${encodeURIComponent(code)}` : ''));
+      gateUi.reg = Object.assign(await r.json(), { code, invite });
+    } catch (e) { gateUi.reg = { open: false, companies: [], code, invite }; }
     renderGate();
   }
   function registerHtml(busy) {
     const reg = gateUi.reg || {};
     if (reg.loading) return authShell('Driver registration', 'Loading…', '');
+    if (reg.inviteInvalid) return authShell('This sign-up link has expired', 'The link may be more than 30 days old, or it was cancelled. Ask the person who sent it for a new one.', `<button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`);
     if (!reg.open || !(reg.companies || []).length) {
       return authShell('Driver registration', 'Registration isn\u2019t open right now. If a company sent you a registration link, open that link instead.', `<button type="button" class="btn btn-ghost auth-link" data-action="auth-back">Back to sign in</button>`);
     }
     const one = reg.companies.length === 1;
-    return authShell('Register as a driver', `Create your account, then complete your profile and upload your documents. ${one ? `You\u2019re joining <strong>${esc(reg.companies[0].name)}</strong>.` : ''}`, `
+    const pre = reg.prefill || {};
+    return authShell('Register as a driver', `${reg.viaInvite && reg.invitedBy ? `${esc(reg.invitedBy)} invited you. ` : ''}Create your account, then complete your profile and upload your documents. ${one ? `You\u2019re joining <strong>${esc(reg.companies[0].name)}</strong>.` : ''}`, `
       <form data-onsubmit="auth-register" novalidate>
         ${one ? `<input type="hidden" name="companyId" value="${esc(reg.companies[0].id)}">` : gateField('rg-company', 'Company you\u2019re driving for', `<select id="rg-company" name="companyId" required><option value="">Choose…</option>${reg.companies.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>`)}
-        ${gateField('rg-name', 'Full name', '<input id="rg-name" name="name" autocomplete="name" required>')}
-        ${gateField('rg-email', 'Email', '<input id="rg-email" name="email" type="email" autocomplete="email" required>', 'We\u2019ll send a code to check it\u2019s yours.')}
-        ${gateField('rg-mobile', 'Mobile number', '<input id="rg-mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required>')}
+        ${gateField('rg-name', 'Full name', `<input id="rg-name" name="name" autocomplete="name" value="${esc(pre.name || '')}" required>`)}
+        ${gateField('rg-email', 'Email', `<input id="rg-email" name="email" type="email" autocomplete="email" value="${esc(pre.email || '')}" required>`, 'We\u2019ll send a code to check it\u2019s yours.')}
+        ${gateField('rg-mobile', 'Mobile number', `<input id="rg-mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" value="${esc(pre.mobile || '')}" required>`)}
         ${gateField('rg-pw', 'Password', secretInput('rg-pw', 'password', 'new-password'))}
         ${gateField('rg-pw2', 'Confirm password', secretInput('rg-pw2', 'confirm', 'new-password'))}
         ${passwordRules('rg')}
@@ -2791,7 +2795,7 @@
     ].join('');
     const kv = (rows) => `<dl class="kv">${rows.filter((x) => x[1]).map(([k, val]) => `<dt>${esc(k)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>`;
     return `
-      <div class="view-header"><div><div class="crumbs"><button class="link-btn" data-action="nav" data-route="applications">Driver onboarding</button> /</div><h1>${esc(d.name || 'Driver')}</h1><div class="sub">${esc((p.companies || []).map((c) => c.name).join(', '))}${d.selfRegistered ? ' (registered online)' : ''}</div></div><div>${statusPill(s)}</div></div>
+      <div class="view-header"><div><div class="crumbs"><button class="link-btn" data-action="nav" data-route="applications">Driver onboarding</button> /</div><h1>${esc(d.name || 'Driver')}</h1><div class="sub">${esc((p.companies || []).map((c) => c.name).join(', '))}${d.invitedBy ? ` (invited by ${esc(d.invitedBy)})` : d.selfRegistered ? ' (registered online)' : ''}</div></div><div>${statusPill(s)}</div></div>
       ${s === 'info_required' && d.infoRequest ? `<div class="banner banner-warn"><strong>Waiting for the driver</strong><span>${esc(d.infoRequest.message)} — asked by ${esc(d.infoRequest.by)} ${esc(fmtWhen(d.infoRequest.at))}</span></div>` : ''}
       ${['rejected', 'suspended'].includes(s) && d.statusReason ? `<div class="banner banner-bad"><strong>${esc(statusText(s))}</strong><span>${esc(d.statusReason)}</span></div>` : ''}
       ${actions ? `<div class="action-bar">${actions}${s !== 'approved' && !r.allRequiredApproved && can('onboarding.approve') ? '<span class="helptext">Approve every required document to approve the driver.</span>' : ''}</div>` : ''}
@@ -2993,7 +2997,7 @@
       const fd = new FormData(form);
       if (fd.get('password') !== fd.get('confirm')) { gateUi.error = 'The two passwords don\u2019t match.'; return renderGate(); }
       gateUi.busy = true; gateUi.error = ''; renderGate();
-      const r = await authCall('/api/register', { companyId: fd.get('companyId'), joinCode: (gateUi.reg && gateUi.reg.viaCode) ? gateUi.reg.code : '', name: fd.get('name'), email: fd.get('email'), mobile: fd.get('mobile'), password: fd.get('password'), consent: fd.get('consent') === '1' });
+      const r = await authCall('/api/register', { companyId: fd.get('companyId'), joinCode: (gateUi.reg && gateUi.reg.viaCode) ? gateUi.reg.code : '', invite: (gateUi.reg && gateUi.reg.viaInvite) ? gateUi.reg.invite : '', name: fd.get('name'), email: fd.get('email'), mobile: fd.get('mobile'), password: fd.get('password'), consent: fd.get('consent') === '1' });
       if (!r.ok) return authFailed(r);
       gateUi.busy = false; gateUi.stage = 'verify'; gateUi.ticket = r.data.ticket; gateUi.verifyEmail = r.data.email; gateUi.message = ''; renderGate();
     },
@@ -4102,7 +4106,7 @@
     'labour-log': () => viewLabourLog(), 'labour-my-shifts': () => viewLabourMyShifts(), 'labour-my-history': () => viewLabourMyHistory(), 'labour-logs': () => viewLabourLogs(),
     invoices: () => viewInvoices(),
     'driver-submissions': () => viewDriverSubmissions(), 'driver-submit': () => viewDriverSubmit(), 'driver-my-history': () => viewDriverMyHistory(),
-    'driver-route': () => viewDriverRoute(), routes: () => viewRoutesAdmin(), 'live-map': () => viewLiveMap(),
+    'driver-route': () => viewDriverRoute(), routes: () => viewRoutesAdmin(), 'live-map': () => viewLiveMap(), 'driver-invites': () => viewDriverInvites(),
     'delivery-blocks': () => viewDeliveryBlocks(),
   };
   // Route planner (Spoke-style)
@@ -8538,7 +8542,7 @@
         state.staff = [];
         document.getElementById('shell').classList.add('hidden');
         document.getElementById('gate').classList.remove('hidden');
-        if (/^#register/.test(location.hash) && typeof startRegistration === 'function') { hideHome(); startRegistration(); return; }
+        if (/^#(register|invite=)/.test(location.hash) && typeof startRegistration === 'function') { hideHome(); startRegistration(); return; }
         routeSignedOut();
       } else {
         console.error('UMA startup failed:', error);
@@ -11289,6 +11293,7 @@
         </div>
         <div class="field"><label class="field-label" for="hc-notes">Notes</label><textarea id="hc-notes" name="notes" rows="4" placeholder="Anything else they said: experience, availability, questions they asked" ${dis}>${esc(c.notes || '')}</textarea></div>
         <div class="modal-actions">
+          ${call && call.role !== 'labour' ? `<button type="button" class="btn" data-action="hc-invite" data-id="${esc(call.id)}">Send sign-up form</button>` : ''}
           ${call && hiringUi.data && hiringUi.data.canDelete ? `<button type="button" class="btn btn-danger btn-ghost" data-action="hc-delete" data-id="${esc(call.id)}" style="margin-right:auto;">Delete</button>` : ''}
           <button type="button" class="btn" data-action="modal-close">${canEdit ? 'Cancel' : 'Close'}</button>
           ${canEdit ? `<button type="submit" class="btn btn-primary">${call ? 'Save changes' : 'Save call'}</button>` : ''}
@@ -11658,6 +11663,106 @@
     },
     'live-view-route': (el) => { routeUi.viewId = el.dataset.id; setRoute('routes'); },
     'map-retry': () => { liveTeardown(); renderView(); },
+  });
+
+  // ---------------------------------------------------------------------------
+  // Invite drivers: anyone in the office sends the driver sign-up form for one
+  // of their companies, by email, WhatsApp or text, and sees who has signed up.
+  const invUi = { data: null, loading: false, last: null, prefill: null, filter: 'all' };
+  const INV_STATUS = { sent: ['Sent, not signed up yet', 'pill-van'], expired: ['Link expired', 'pill-muted'], cancelled: ['Cancelled', 'pill-muted'] };
+  async function loadInvites() {
+    if (invUi.loading) return; invUi.loading = true;
+    try { invUi.data = await hcFetch('/api/driver-invites'); }
+    catch (e) { invUi.data = invUi.data || { invites: [], companies: [] }; toast(e.message, 'err'); }
+    finally { invUi.loading = false; }
+    if (state.route === 'driver-invites') renderView();
+  }
+  const invMessage = (inv) => `Hi${inv.name ? ` ${inv.name.split(' ')[0]}` : ''}, here is your driver sign-up form for ${inv.companyName}. It takes about 10 minutes, and you can take photos of your documents with your phone: ${inv.link}`;
+  const invWhatsApp = (inv) => `https://wa.me/${(inv.mobile || '').replace(/\D/g, '').replace(/^0/, '61')}?text=${encodeURIComponent(invMessage(inv))}`;
+  const invSms = (inv) => `sms:${(inv.mobile || '').replace(/[^\d+]/g, '')}?&body=${encodeURIComponent(invMessage(inv))}`;
+  function invShareHtml(inv) {
+    if (!inv.link) return '';
+    return `<div class="inv-share">
+      <div class="copy-box"><input readonly value="${esc(inv.link)}" id="inv-link-${esc(inv.id)}" aria-label="Sign-up link"><button type="button" class="btn" data-action="copy-input" data-for="inv-link-${esc(inv.id)}">Copy link</button></div>
+      <div class="inv-share-btns">
+        <a class="btn" href="${esc(invWhatsApp(inv))}" target="_blank" rel="noopener">Send on WhatsApp</a>
+        ${inv.mobile ? `<a class="btn" href="${esc(invSms(inv))}">Send as a text</a>` : ''}
+        <button type="button" class="btn" data-action="copy-text" data-text="${esc(invMessage(inv))}">Copy message</button>
+      </div></div>`;
+  }
+  function viewDriverInvites() {
+    if (!invUi.data) { loadInvites(); return '<div class="view-header"><div><h1>Invite drivers</h1></div></div><div class="card"><p class="helptext">Loading\u2026</p></div>'; }
+    const d = invUi.data; const cos = d.companies || []; const pre = invUi.prefill || {};
+    const last = invUi.last;
+    const list = (d.invites || []).filter((i) => invUi.filter === 'all' || (invUi.filter === 'waiting' ? i.status === 'sent' : invUi.filter === 'signed' ? !!i.driverId : true));
+    const signed = (d.invites || []).filter((i) => i.driverId).length, waiting = (d.invites || []).filter((i) => i.status === 'sent').length;
+    const statusPill_ = (i) => i.driverId ? statusPill(i.status) : `<span class="pill ${(INV_STATUS[i.status] || ['', ''])[1]}">${esc((INV_STATUS[i.status] || [i.status])[0])}</span>`;
+    return `
+      <div class="view-header"><div><h1>Invite drivers</h1><div class="sub">Send the driver sign-up form for your company. When they sign up, they show in Onboarding for you to check.</div></div></div>
+      ${!cos.length ? '<div class="banner banner-warn"><strong>You aren\u2019t linked to a company yet</strong><span>Ask a Main Admin to add you to a company, then you can send its sign-up form.</span></div>' : `
+      <div class="inv-grid">
+        <form class="card inv-form" data-onsubmit="inv-send" novalidate>
+          <h2>Send a sign-up form</h2>
+          <div class="field"><label class="field-label" for="inv-co">Company</label>
+            ${cos.length === 1 ? `<input type="hidden" name="companyId" value="${esc(cos[0].id)}"><div class="inv-co-fixed">${esc(cos[0].name)}</div>` : `<select id="inv-co" name="companyId" required><option value="">Choose the company</option>${cos.map((c) => `<option value="${esc(c.id)}" ${pre.companyId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`}</div>
+          <div class="field"><label class="field-label" for="inv-name">Driver\u2019s name <span class="muted">(optional)</span></label><input id="inv-name" name="name" autocomplete="off" value="${esc(pre.name || '')}"></div>
+          <div class="field-row">
+            <div class="field"><label class="field-label" for="inv-mobile">Mobile</label><input id="inv-mobile" name="mobile" type="tel" inputmode="tel" autocomplete="off" placeholder="0412 345 678" value="${esc(pre.mobile || '')}"></div>
+            <div class="field"><label class="field-label" for="inv-email">Email</label><input id="inv-email" name="email" type="email" autocomplete="off" placeholder="name@example.com" value="${esc(pre.email || '')}"></div>
+          </div>
+          <p class="helptext">With an email we send the form straight away. With a mobile you can send it on WhatsApp or as a text next. Their name, email and mobile are filled in for them.</p>
+          <div class="modal-actions" style="justify-content:flex-start;"><button type="submit" class="btn btn-primary">Create sign-up form</button></div>
+        </form>
+        <div class="card inv-result">
+          ${last ? `<h2>${last.emailed ? `Emailed to ${esc(last.email)}` : 'Your sign-up link is ready'}</h2>
+            <p class="helptext">For ${esc(last.companyName)}${last.name ? `, ${esc(last.name)}` : ''}. ${last.emailed ? 'You can also send it another way:' : 'Send it to the driver:'}</p>
+            ${invShareHtml(last)}<p class="helptext">The link works for 30 days and only signs them up for ${esc(last.companyName)}.</p>`
+          : `<h2>How it works</h2><ol class="inv-steps"><li>Choose the company and add the driver\u2019s mobile or email.</li><li>Send the form by email, WhatsApp or text.</li><li>The driver creates an account, fills in their details and uploads documents.</li><li>They show in Onboarding, marked as invited by you.</li></ol>`}
+        </div>
+      </div>`}
+      <div class="inv-list-head"><h2>Sent forms</h2>
+        <div class="seg">${[['all', `All ${(d.invites || []).length}`], ['waiting', `Not signed up ${waiting}`], ['signed', `Signed up ${signed}`]].map(([k, l]) => `<button type="button" aria-pressed="${invUi.filter === k}" data-action="inv-filter" data-f="${k}">${l}</button>`).join('')}</div></div>
+      ${list.length ? `<div class="inv-list">${list.map((i) => `
+        <div class="card inv-row">
+          <div class="inv-row-main"><strong>${esc(i.driverName || i.name || i.email || i.mobile || 'Driver')}</strong>
+            <span class="cell-sub">${esc(i.companyName)} \u00b7 ${esc([i.mobile, i.email].filter(Boolean).join(' \u00b7 '))}</span>
+            <span class="cell-sub">Sent by ${esc(i.sentBy)} on ${esc(pdfDate(toDateStr(new Date(i.sentAt))))}${i.emailed ? ' \u00b7 emailed' : ''}</span></div>
+          <div class="inv-row-side">${statusPill_(i)}
+            <div class="inv-row-btns">${i.driverId ? `<button type="button" class="btn btn-sm" data-action="nav" data-route="driver-review/${esc(i.driverId)}">Open</button>` : ''}
+            ${i.link ? `<button type="button" class="btn btn-sm" data-action="inv-share" data-id="${esc(i.id)}">Send again</button>` : ''}
+            ${i.link && (isAdmin() || i.sentById === d.me) ? `<button type="button" class="btn btn-sm btn-ghost" data-action="inv-cancel" data-id="${esc(i.id)}">Cancel</button>` : ''}</div></div>
+        </div>`).join('')}</div>` : '<div class="card"><p class="helptext">No sign-up forms sent yet.</p></div>'}`;
+  }
+  Object.assign(ACTIONS, {
+    'inv-filter': (el) => { invUi.filter = el.dataset.f; renderView(); },
+    'inv-share': (el) => {
+      const i = (invUi.data.invites || []).find((x) => x.id === el.dataset.id); if (!i) return;
+      openModal(`<div class="modal-head"><h3>Send the sign-up form again</h3><button data-action="modal-close" aria-label="Close">\u2715</button></div>
+        <p class="helptext">${esc(i.companyName)}${i.name ? `, ${esc(i.name)}` : ''}</p>${invShareHtml(i)}
+        <div class="modal-actions"><button class="btn btn-primary" data-action="modal-close">Done</button></div>`);
+    },
+    'inv-cancel': async (el) => {
+      if (!await confirmDialog('Cancel this sign-up link? It will stop working.', { okLabel: 'Cancel link' })) return;
+      try { await hcFetch(`/api/driver-invites/${encodeURIComponent(el.dataset.id)}`, 'DELETE'); toast('Link cancelled.', 'ok'); if (invUi.last && invUi.last.id === el.dataset.id) invUi.last = null; invUi.data = null; loadInvites(); }
+      catch (e) { toast(e.message, 'err'); }
+    },
+    'hc-invite': (el) => {
+      const c = (hiringUi.data.calls || []).find((x) => x.id === el.dataset.id); if (!c) return;
+      invUi.prefill = { name: c.name || '', mobile: c.phone || '' }; invUi.last = null; closeModal(); setRoute('driver-invites');
+    },
+  });
+  Object.assign(SUBMIT_HANDLERS, {
+    'inv-send': async (form) => {
+      const fd = new FormData(form);
+      const body = { companyId: fd.get('companyId'), name: fd.get('name'), mobile: fd.get('mobile'), email: fd.get('email') };
+      if (!body.companyId) throw new Error('Choose the company.');
+      if (!String(body.mobile || '').trim() && !String(body.email || '').trim()) throw new Error('Add the driver\u2019s mobile or email so you can send the form.');
+      const r = await hcFetch('/api/driver-invites', 'POST', body);
+      invUi.last = r; invUi.prefill = null;
+      toast(r.emailed ? `Sign-up form emailed to ${r.email}.` : 'Sign-up link ready. Send it on WhatsApp or as a text.', 'ok');
+      invUi.data.invites = [r, ...(invUi.data.invites || [])];
+      renderView();
+    },
   });
 
   boot();

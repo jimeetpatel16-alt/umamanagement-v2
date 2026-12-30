@@ -10,10 +10,11 @@ import { publicRoutes } from './routes-public.js';
 import { paymentRoutes } from './routes-payments.js';
 import { hiringRoutes } from './routes-hiring.js';
 import { liveRoutes } from './routes-live.js';
+import { inviteRoutes } from './routes-invites.js';
 import { bankRoutes } from './routes-bank.js';
 
 type Handler = (request: Request, env: AppEnv, path: string, method: string) => Promise<Response | null>;
-const MODULES: Handler[] = [publicRoutes, paymentRoutes, hiringRoutes, liveRoutes, bankRoutes, activityRoutes, onboardingRoutes, notificationRoutes, jobRoutes, settingsRoutes];
+const MODULES: Handler[] = [publicRoutes, paymentRoutes, hiringRoutes, liveRoutes, inviteRoutes, bankRoutes, activityRoutes, onboardingRoutes, notificationRoutes, jobRoutes, settingsRoutes];
 
 export async function extraRoutes(request: Request, env: AppEnv, path: string, method: string) {
   for (const m of MODULES) {

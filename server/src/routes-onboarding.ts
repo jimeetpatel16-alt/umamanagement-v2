@@ -20,6 +20,7 @@ export const DOCS = 'driverDocuments';
 export const historyCollection = (driverId: string) => `driverHistory#${driverId}`;
 const VERIFY = '_verify';
 import { localToday } from './jobs.js';
+import { findInvite, inviteUsed } from './routes-invites.js';
 const today = (env: AppEnv) => localToday(env);
 const uid = () => randomUUID();
 const registerLimiter = new RateLimiter(8, 60 * 60_000);
@@ -155,6 +156,10 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
   // public: who can register
   if (path === '/api/register/options' && method === 'GET') {
     const code = String(new URL(request.url).searchParams.get('code') || '').trim();
+    const inv = await findInvite(env, new URL(request.url).searchParams.get('invite'));
+    if (inv) return json({ open: true, companies: [companyJoin(inv.company)], viaCode: false, viaInvite: true, invitedBy: inv.data.sentBy, prefill: { name: inv.data.name, email: inv.data.email, mobile: inv.data.mobile },
+      documentTypes: settings.documentTypes.map((t) => ({ key: t.key, label: t.label, required: t.required })) });
+    if (new URL(request.url).searchParams.get('invite')) return json({ open: false, companies: [], inviteInvalid: true });
     const companies = (await env.store.list('companies')).filter((c) => c.data?.active !== false && (c.data?.type || 'delivery') !== 'labour');
     const byCode = code ? companies.find((c) => c.data?.joinCode && c.data.joinCode === code) : null;
     const open = settings.registrationOpen ? companies.filter((c) => c.data?.registrationOpen) : [];
@@ -167,9 +172,11 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
   }
 
   if (path === '/api/register' && method === 'POST') {
-    if (!settings.registrationOpen) return fail('Driver registration is closed at the moment.', 403);
-    if (!registerLimiter.take(`reg:${clientIp(request)}`)) return fail('Too many registrations from this connection. Try again later.', 429);
     const body = await jsonBody(request);
+    const invite = body?.invite ? await findInvite(env, body.invite) : null;
+    if (body?.invite && !invite) return fail('This sign-up link has expired or was cancelled. Ask the person who sent it for a new one.', 410);
+    if (!settings.registrationOpen && !invite) return fail('Driver registration is closed at the moment.', 403);
+    if (!registerLimiter.take(`reg:${clientIp(request)}`)) return fail('Too many registrations from this connection. Try again later.', 429);
     const name = str(body?.name, 80), email = normEmail(body?.email), mobile = normalizeMobile(body?.mobile), password = String(body?.password || '');
     if (!name || name.split(' ').length < 2) return fail('Enter your full name (first and last name).');
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail('Enter a valid email address. We\u2019ll send a code to it.');
@@ -179,7 +186,7 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
     if (problem) return fail(problem);
     const companies = (await env.store.list('companies')).filter((c) => c.data?.active !== false);
     const code = String(body?.joinCode || '').trim();
-    const company = code ? companies.find((c) => c.data?.joinCode === code) : companies.find((c) => c.id === String(body?.companyId || '') && c.data?.registrationOpen);
+    const company = invite ? invite.company : code ? companies.find((c) => c.data?.joinCode === code) : companies.find((c) => c.id === String(body?.companyId || '') && c.data?.registrationOpen);
     if (!company) return fail('Choose the company you\u2019re joining.');
     const auths = await env.store.list('_auth');
     if (auths.some((a) => a.data.email === email) || auths.some((a) => a.data.mobileNorm === mobile && a.data.active === 1)) {
@@ -187,12 +194,14 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
     }
     const driverId = uid(), staffId = uid(), at = env.clock().toISOString();
     const [firstName, ...rest] = name.split(' ');
-    const driver = { name, firstName, lastName: rest.join(' '), email, mobile, companyIds: [company.id], onboardingStatus: 'registration_started', selfRegistered: true, active: true, vehicleType: 'Car', createdAt: at };
+    const driver = { name, firstName, lastName: rest.join(' '), email, mobile, companyIds: [company.id], onboardingStatus: 'registration_started', selfRegistered: true, active: true, vehicleType: 'Car', createdAt: at,
+      ...(invite ? { invitedBy: invite.data.sentBy, invitedById: invite.data.sentById, inviteId: invite.id } : {}) };
     const profile = { name, email, mobile, role: 'driver', driverId, active: true, emailVerified: false, createdAt: at };
     await env.store.put('drivers', driverId, driver, { createdAt: at });
     await env.store.put('staff', staffId, profile, { createdAt: at });
     await syncAuthFromProfile(env, staffId, profile, { password }, at);
-    await addHistory(env, driverId, { id: staffId, name, role: 'driver' }, { kind: 'status', to: 'registration_started', summary: `Registered for ${company.data.name}` });
+    await addHistory(env, driverId, { id: staffId, name, role: 'driver' }, { kind: 'status', to: 'registration_started', summary: `Registered for ${company.data.name}${invite ? ` (invited by ${invite.data.sentBy})` : ''}` });
+    if (invite) await inviteUsed(env, invite.id, driverId);
     await logActivity(env, { id: staffId, name, role: 'driver' }, { action: 'register', entity: 'drivers', entityId: driverId, driverId, summary: `${name} registered as a driver for ${company.data.name}`, companyIds: [company.id], ip: clientIp(request) });
     await sendVerifyCode(env, staffId, profile);
     return json({ verify: true, ticket: await issueTicket(env, staffId, 'verify', 60 * 60), email }, 201);
@@ -452,7 +461,7 @@ export async function onboardingRoutes(request: Request, env: AppEnv, path: stri
       return {
         id: d.id, name: d.data.name, email: d.data.email || '', mobile: d.data.mobile || '', active: d.data.active !== false,
         status: d.data.onboardingStatus || 'approved', statusLabel: statusLabel(d.data.onboardingStatus || 'approved'),
-        selfRegistered: !!d.data.selfRegistered, legacy: !!d.data.onboardingLegacy, submittedAt: d.data.submittedAt || '', registeredAt: d.data.createdAt || '',
+        selfRegistered: !!d.data.selfRegistered, invitedBy: String(d.data.invitedBy || ''), legacy: !!d.data.onboardingLegacy, submittedAt: d.data.submittedAt || '', registeredAt: d.data.createdAt || '',
         companyIds: driverCompanyIds(d.data).filter((c) => !scope || scope.companyIds.has(c)),
         companyNames: driverCompanyIds(d.data).filter((c) => !scope || scope.companyIds.has(c)).map((c) => companies.get(c)).filter(Boolean),
         percent: r.percent, docsMissing: r.docsMissing.length, docsPending: r.docsPendingReview.length, docsExpired: r.docsExpired.length, docsRejected: r.docsRejected.length,

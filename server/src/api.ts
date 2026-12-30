@@ -20,7 +20,7 @@ import { joinCodeFor } from './routes-onboarding.js';
 import { complianceSettings, WORKING_STATUSES } from './compliance.js';
 
 // Onboarding fields only change through the onboarding workflow (routes-onboarding.ts).
-const PROTECTED_DRIVER_FIELDS = ['onboardingStatus', 'statusChangedAt', 'submittedAt', 'approvedAt', 'approvedBy', 'statusReason', 'infoRequest', 'selfRegistered', 'emailVerified', 'onboardingLegacy', 'bankDetailsSet'];
+const PROTECTED_DRIVER_FIELDS = ['onboardingStatus', 'statusChangedAt', 'submittedAt', 'approvedAt', 'approvedBy', 'statusReason', 'infoRequest', 'selfRegistered', 'emailVerified', 'onboardingLegacy', 'bankDetailsSet', 'invitedBy', 'invitedById', 'inviteId'];
 
 type Env = AppEnv;
 export { json, fail };
