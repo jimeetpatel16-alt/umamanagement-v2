@@ -1294,3 +1294,8 @@ td.cell-actions .btn { margin: 2px 0; }
   .inv-row-btns { justify-content: flex-start; }
   .inv-share-btns .btn { flex: 1 1 100%; }
 }
+.inv-actions { justify-content: flex-start; flex-wrap: wrap; }
+.inv-or { margin-top: 8px; }
+.inv-result .copy-box input { font-size: .9rem; }
+.inv-list-head .seg { display: flex; flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+.inv-list-head .seg button { white-space: nowrap; flex: none; }

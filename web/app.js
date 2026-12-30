@@ -11686,6 +11686,7 @@
     return `<div class="inv-share">
       <div class="copy-box"><input readonly value="${esc(inv.link)}" id="inv-link-${esc(inv.id)}" aria-label="Sign-up link"><button type="button" class="btn" data-action="copy-input" data-for="inv-link-${esc(inv.id)}">Copy link</button></div>
       <div class="inv-share-btns">
+        ${navigator.share ? `<button type="button" class="btn btn-primary" data-action="inv-native-share" data-id="${esc(inv.id)}">Share…</button>` : ''}
         <a class="btn" href="${esc(invWhatsApp(inv))}" target="_blank" rel="noopener">Send on WhatsApp</a>
         ${inv.mobile ? `<a class="btn" href="${esc(invSms(inv))}">Send as a text</a>` : ''}
         <button type="button" class="btn" data-action="copy-text" data-text="${esc(invMessage(inv))}">Copy message</button>
@@ -11712,7 +11713,8 @@
             <div class="field"><label class="field-label" for="inv-email">Email</label><input id="inv-email" name="email" type="email" autocomplete="off" placeholder="name@example.com" value="${esc(pre.email || '')}"></div>
           </div>
           <p class="helptext">With an email we send the form straight away. With a mobile you can send it on WhatsApp or as a text next. Their name, email and mobile are filled in for them.</p>
-          <div class="modal-actions" style="justify-content:flex-start;"><button type="submit" class="btn btn-primary">Create sign-up form</button></div>
+          <div class="modal-actions inv-actions"><button type="submit" class="btn btn-primary">Create sign-up form</button><button type="button" class="btn" data-action="inv-link-only">Just get a link</button></div>
+          <p class="helptext inv-or">No details needed for <strong>Just get a link</strong>: copy it and send it yourself, in any app.</p>
         </form>
         <div class="card inv-result">
           ${last ? `<h2>${last.emailed ? `Emailed to ${esc(last.email)}` : 'Your sign-up link is ready'}</h2>
@@ -11725,8 +11727,8 @@
         <div class="seg">${[['all', `All ${(d.invites || []).length}`], ['waiting', `Not signed up ${waiting}`], ['signed', `Signed up ${signed}`]].map(([k, l]) => `<button type="button" aria-pressed="${invUi.filter === k}" data-action="inv-filter" data-f="${k}">${l}</button>`).join('')}</div></div>
       ${list.length ? `<div class="inv-list">${list.map((i) => `
         <div class="card inv-row">
-          <div class="inv-row-main"><strong>${esc(i.driverName || i.name || i.email || i.mobile || 'Driver')}</strong>
-            <span class="cell-sub">${esc(i.companyName)} \u00b7 ${esc([i.mobile, i.email].filter(Boolean).join(' \u00b7 '))}</span>
+          <div class="inv-row-main"><strong>${esc(i.driverName || i.name || i.email || i.mobile || 'Link to send yourself')}</strong>
+            <span class="cell-sub">${esc([i.companyName, i.mobile, i.email].filter(Boolean).join(' \u00b7 '))}</span>
             <span class="cell-sub">Sent by ${esc(i.sentBy)} on ${esc(pdfDate(toDateStr(new Date(i.sentAt))))}${i.emailed ? ' \u00b7 emailed' : ''}</span></div>
           <div class="inv-row-side">${statusPill_(i)}
             <div class="inv-row-btns">${i.driverId ? `<button type="button" class="btn btn-sm" data-action="nav" data-route="driver-review/${esc(i.driverId)}">Open</button>` : ''}
@@ -11736,6 +11738,24 @@
   }
   Object.assign(ACTIONS, {
     'inv-filter': (el) => { invUi.filter = el.dataset.f; renderView(); },
+    'inv-native-share': async (el) => {
+      const i = (invUi.last && invUi.last.id === el.dataset.id) ? invUi.last : (invUi.data.invites || []).find((x) => x.id === el.dataset.id);
+      if (!i) return;
+      try { await navigator.share({ title: `Driver sign-up for ${i.companyName}`, text: invMessage(i).replace(`: ${i.link}`, ':'), url: i.link }); } catch (e) {}
+    },
+    'inv-link-only': async (el) => {
+      const form = el.closest('form'); const fd = new FormData(form);
+      if (!fd.get('companyId')) { toast('Choose the company first.', 'err'); return; }
+      el.disabled = true;
+      try {
+        const r = await hcFetch('/api/driver-invites', 'POST', { companyId: fd.get('companyId'), name: fd.get('name'), mobile: fd.get('mobile'), sendEmail: false });
+        invUi.last = r; invUi.prefill = null; invUi.data.invites = [r, ...(invUi.data.invites || [])];
+        let copied = false;
+        try { await navigator.clipboard.writeText(r.link); copied = true; } catch (e) {}
+        toast(copied ? 'Link copied. Paste it into any message to send it.' : 'Link ready. Press Copy link, then send it yourself.', 'ok');
+        renderView();
+      } catch (e) { toast(e.message, 'err'); el.disabled = false; }
+    },
     'inv-share': (el) => {
       const i = (invUi.data.invites || []).find((x) => x.id === el.dataset.id); if (!i) return;
       openModal(`<div class="modal-head"><h3>Send the sign-up form again</h3><button data-action="modal-close" aria-label="Close">\u2715</button></div>
